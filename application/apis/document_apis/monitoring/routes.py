@@ -11,7 +11,8 @@ import uuid
 from ....utils.common import AppMessageException
 from ....utils.common import app_exception_handler, success_handler
 
-from ....utils.document_generator.v3 import generate_monitoring_v3
+from ....utils.document_generator.v3 import generate_monitoring_v3, wildlife_catalog
+from ....utils.document_generator.v3.context import wildlife_actions
 from ....utils.geos.v3.common import load_activity_table, load_longform_table, norm_activity
 from ....utils.geos.v3.config import ACTIVITY_TABLE, LONGFORM_TABLE, PATHWAY_ECOSYSTEM_CODES
 from ....models.geos_models.models import DataAnalyzer
@@ -59,8 +60,12 @@ def documents_monitoring_v3_get():
         pathway = (getattr(analyzer, 'intervention_eligibility_json', None) if analyzer else None)
         cards = (pathway.get('ecosystems') or []) if isinstance(pathway, dict) else []
 
+        selections = (benefit.get('assumptions') or {}).get('selections') or {}
         plan_seed = {
-            'selections': (benefit.get('assumptions') or {}).get('selections') or {},
+            'selections': selections,
+            # The site's wildlife conservation actions (4.4) with the pathway-screen picks
+            # marked; join to the catalogue's `wildlife_activities` by `code` for indicators.
+            'wildlife_activities': wildlife_actions(pathway, selections),
             'activities': general.get('activities') or [],
             'ecosystems': [{
                 'ecosystem': card.get('ecosystem'),
@@ -117,7 +122,13 @@ def documents_monitoring_v3_activities():
           for activity_id, label in (ids.get(key) or {None: None}).items()]
         items.sort(key=lambda i: (i['ecosystem'], i['pathway'], i['activity']))
 
-        response = make_response(jsonify(success_handler({'result': {'activities': items}})), 200)
+        # The wildlife conservation activities, one item per IUCN action code. Empty when the
+        # catalogue file is not published -- never a failure of the main catalogue.
+        wildlife = [dict(slot, indicators=list(slot['indicators']))
+                    for _, slot in sorted(wildlife_catalog().items())]
+
+        response = make_response(jsonify(success_handler({'result': {
+            'activities': items, 'wildlife_activities': wildlife}})), 200)
         response.headers['Cache-Control'] = 'public, max-age=86400'
         return response
     except AppMessageException as e:

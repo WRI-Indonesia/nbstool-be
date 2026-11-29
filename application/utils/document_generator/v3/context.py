@@ -63,6 +63,31 @@ def _sum_numeric_leaves(value) -> float:
         return 0.0
 
 
+def wildlife_actions(pathway, selections) -> list[dict]:
+    """The site's wildlife conservation actions (4.4, stored with the pathway document), each
+    with `selected`: whether the user ticked it on the pathway screen.
+
+    The picks are saved with the other pathway choices as `selections.wildlife.activities`, a
+    list of IUCN action codes. Unlike an ecosystem's list, an empty one means NONE chosen: the
+    card has no pathway toggle that could stand for "all"."""
+    stored = (pathway.get("conservation_actions") if isinstance(pathway, dict) else None) or {}
+    picked = (selections.get("wildlife") if isinstance(selections, dict) else None) or {}
+    codes = {str(c) for c in (picked.get("activities") if isinstance(picked, dict) else None) or []}
+    return [
+        {"code": str(a.get("code")),
+         "conservation_action": a.get("conservation_action"),
+         "conservation_activity": a.get("conservation_activity"),
+         "selected": str(a.get("code")) in codes}
+        for a in stored.get("actions") or [] if isinstance(a, dict)
+    ]
+
+
+def _sentences(items) -> str | None:
+    """Activity sentences as one list: distinct, trailing full stops dropped, "; " between."""
+    distinct = list(dict.fromkeys(str(i).strip().rstrip(".") for i in items if i))
+    return "; ".join(distinct) if distinct else None
+
+
 def _site_characterisation_tags(si: dict, pathway: dict) -> dict:
     tags: dict[str, str] = {}
 
@@ -73,6 +98,8 @@ def _site_characterisation_tags(si: dict, pathway: dict) -> dict:
     tags["Site Characterisation: Level 3"] = si.get("subdistrict")
     tags["Site Characterisation: Level 4"] = si.get("village")
     tags["Site Characterisation: Country"] = si.get("country")
+    tags["Site Characterisation: Province"] = si.get("province")
+    tags["Site Characterisation: District"] = si.get("district")
     location = _join([si.get("village"), si.get("subdistrict"), si.get("district"),
                       si.get("province")])
     tags["Site Characterisation: Villages, Sub-District, District, Province"] = location
@@ -106,6 +133,15 @@ def _site_characterisation_tags(si: dict, pathway: dict) -> dict:
     dominant_slope = max(slopes, key=lambda s: s.get("area") or 0, default=None)
     tags["Site Characterisation: slope categories"] = (
         _label(dominant_slope.get("dict")) if dominant_slope else None)
+    tags["Site Characterisation: dominant slope class"] = (
+        tags["Site Characterisation: slope categories"])
+    tags["Site Characterisation: slope class distribution (% of AOI)"] = _join(
+        f"{_label(s.get('dict'))} {_pct(s.get('percentage'))}%" for s in slopes
+        if isinstance(s, dict) and _label(s.get("dict")) and (s.get("percentage") or 0) > 0)
+    for bound in ("min", "max"):
+        metres = si.get(f"{bound}_elevation")
+        tags[f"Site Characterisation: {bound}imum elevation (m asl)"] = (
+            f"{metres:,.0f}" if isinstance(metres, (int, float)) else None)
 
     # Land cover (1.8). The list arrives area-sorted; class 0 is "No data / other".
     classes = [c for c in si.get("land_cover_class", []) if isinstance(c, dict)]
@@ -155,7 +191,32 @@ def _site_characterisation_tags(si: dict, pathway: dict) -> dict:
 def _burned_area_tags(climate: dict) -> dict:
     return {
         "Site Characterisation: Historical Burned Area": _ha(climate.get("total_burned_area")),
+        "Threat: cumulative burned area (ha)": _ha(climate.get("total_burned_area")),
     }
+
+
+def _one_dp(value) -> str | None:
+    return f"{value:,.1f}" if isinstance(value, (int, float)) else None
+
+
+def _climate_tags(climate: dict) -> dict:
+    """3.1-3.4 as the cards show them. Temperature is the annual mean across the area; the
+    precipitation figures are MONTHLY (driest month, wettest month, monthly mean), which is
+    what the endpoint publishes -- the template's "annual precipitation ranges" wording is the
+    doc team's."""
+    tags = {}
+    for label, key in (("minimum", "min"), ("maximum", "max"), ("average", "avg")):
+        tags[f"Climate: annual mean temperature \u2013 {label} (\u00b0C)"] = _one_dp(
+            climate.get(f"temperature_{key}_number"))
+        tags[f"Climate: annual precipitation \u2013 {label} (mm)"] = _one_dp(
+            climate.get(f"precipitation_{key}_number"))
+    tags["Climate: current carbon storage (tC)"] = _ha(climate.get("total_carbon_storage"))
+    tags["Climate: above-ground biomass carbon (tC)"] = _ha(
+        climate.get("above_ground_biomass_number"))
+    tags["Climate: below-ground biomass carbon (tC)"] = _ha(
+        climate.get("below_ground_biomass_number"))
+    tags["Climate: soil organic carbon (tC)"] = _ha(climate.get("soil_organic_carbon_number"))
+    return tags
 
 
 def _threat_tags(threat: dict) -> dict:
@@ -199,6 +260,15 @@ def _threat_tags(threat: dict) -> dict:
     tags["Threat: driver 2"] = non_natural[1] if len(non_natural) > 1 else None
     tags["Threat: natural drivers (flooding / forest fire / drought / typhoon / landslide / "
          "extreme climate)"] = _join(drivers.get("natural") or [])
+
+    # 7.3 land degradation. The share is of the area the layer assessed (its three classes).
+    degradation = threat.get("land degradation", {})
+    tags["Threat: degraded area (ha)"] = _ha(degradation.get("degraded_ha"))
+    tags["Threat: remaining stable"] = _ha(degradation.get("stable_ha"))
+    assessed = sum(degradation.get(key) or 0 for key in ("degraded_ha", "stable_ha", "improved_ha"))
+    if assessed:
+        tags["Threat: percentage of degraded land"] = _pct(
+            (degradation.get("degraded_ha") or 0) / assessed * 100)
 
     tags["Threat: canal proximity (High / Moderate / Low)"] = peatland.get("canal_proximity")
     tags["Threat: drainage pressure (High / Moderate / Low)"] = peatland.get("drainage_pressure")
@@ -249,6 +319,14 @@ def _nature_tags(nature: dict) -> dict:
     tags["Nature: forest integrity class (high / medium / low / no forest)"] = integrity
 
     tags["Nature: total wildlife species"] = nature.get("total_wildlife_species")
+    tags["Nature: total wildlife species (Area of Habitat)"] = nature.get("total_wildlife_species")
+    tags["Nature: number of species with >90% habitat in project area"] = (
+        nature.get("over_90_species") or {}).get("count")
+    tags["Nature: plant species occurrence count (GBIF, 2000\u20132026)"] = nature.get(
+        "plant_number_of_species")
+    for numeral, key in (("I", "i"), ("II", "ii"), ("III", "iii")):
+        tags[f"Nature: CITES Appendix {numeral} species count"] = nature.get(
+            f"plant_cites_appendix_{key}")
     tags["Nature: amphibian species count"] = nature.get("amphibian_number_of_species")
     tags["Nature: [amphibian species count"] = nature.get("amphibian_number_of_species")
     tags["Nature: bird species count"] = nature.get("bird_number_of_species")
@@ -542,14 +620,16 @@ def _benefit_pillar_counts(benefit: dict) -> dict:
 
 
 def build_context(analyzer, form: dict | None, user_input: dict | None,
-                  extra_tags: dict | None = None) -> dict:
+                  extra_tags: dict | None = None, wildlife_catalog: dict | None = None) -> dict:
     """The docxtpl context: `t` lookup, loop lists and condition flags.
 
     `analyzer` is the session's DataAnalyzer row (may be None); `form` the F03 socio-economic
     payload; `user_input` free overrides keyed by tag text, with or without the `User input: `
     prefix. `extra_tags` is generate-time metadata keyed by EXACT tag text (project title,
     organisation, date -- the route knows these, the analyzer does not); user_input still wins
-    where both name the same tag.
+    where both name the same tag. `wildlife_catalog` is `common.load_wildlife_table`'s dict
+    (code -> indicator rows); without it the wildlife indicator table fills only from a saved
+    plan.
     """
     si = (analyzer.site_information_json if analyzer else None) or {}
     nature = (analyzer.nature_json if analyzer else None) or {}
@@ -582,6 +662,7 @@ def build_context(analyzer, form: dict | None, user_input: dict | None,
             (benefit_avoided or 0.0) + (benefit_sequestered or 0.0))
     tags.update(_site_characterisation_tags(si, pathway))
     tags.update(_burned_area_tags(climate))
+    tags.update(_climate_tags(climate))
     tags.update(_threat_tags(threat))
     tags.update(_pathway_tags(pathway, threat))
     tags.update(_nature_tags(nature))
@@ -678,6 +759,40 @@ def build_context(analyzer, form: dict | None, user_input: dict | None,
         ]
         ecos.append(entry)
 
+    # Wildlife conservation block (4.4). Activities: the saved F05 plan's (`mpPlan.wildlife
+    # .activities[]`, same shape as an ecosystem's) when it has any, else the pathway-screen
+    # picks. Indicator rows: the plan's, else every catalogue indicator of the picked codes --
+    # codes share activities, so rows are de-duplicated on (benefit, indicator).
+    site_wildlife = wildlife_actions(pathway, selections)
+    picked_wildlife = [a for a in site_wildlife if a["selected"]]
+    plan_wildlife = [a for a in ((((form or {}).get("mpPlan") or {}).get("wildlife") or {})
+                                 .get("activities") or []) if isinstance(a, dict)]
+    if plan_wildlife:
+        wildlife_names = [a.get("name") for a in plan_wildlife]
+        wildlife_rows = [
+            {"benefit": group.get("benefit") or "", "indicator": item.get("label") or "",
+             "unit": item.get("unit") or "", "freq": item.get("freq") or "",
+             "source": item.get("source") or ""}
+            for a in plan_wildlife
+            for group in a.get("groups", []) if isinstance(group, dict)
+            for item in group.get("items", []) if isinstance(item, dict)]
+    else:
+        # Runs stored before 4.4 carried the sentence only have the action name.
+        wildlife_names = [a["conservation_activity"] or a["conservation_action"]
+                          for a in picked_wildlife]
+        wildlife_rows = [
+            {"benefit": row["benefit"], "indicator": row["indicator"], "unit": row["unit"],
+             "freq": row["frequency"], "source": row["method"]}
+            for a in picked_wildlife
+            for row in ((wildlife_catalog or {}).get(a["code"]) or {}).get("indicators", ())]
+    seen_rows: set = set()
+    wildlife_rows = [r for r in wildlife_rows
+                     if (r["benefit"], r["indicator"]) not in seen_rows
+                     and not seen_rows.add((r["benefit"], r["indicator"]))]
+    tags["NbS Pathway: Chosen Wildlife Conservation Activities"] = _sentences(wildlife_names)
+    tags["NbS Pathway: List of Wildlife Conservation Activities"] = _sentences(
+        a["conservation_activity"] or a["conservation_action"] for a in site_wildlife)
+
     species_rows = [
         {"taxon_class": s.get("taxon_class"), "scientific_name": s.get("scientific_name"),
          "redlist_category": s.get("redlist_category")}
@@ -696,6 +811,13 @@ def build_context(analyzer, form: dict | None, user_input: dict | None,
         chosen_pathways = [pw for pw in ("Protect", "Manage", "Restore") if pw in (
             (benefit.get("general_benefit") or {}).get("pathways_present") or [])]
     tags["NbS Pathway: Protect / Manage / Restore"] = _join(chosen_pathways, " + ")
+    # The ecosystems the user toggled a pathway on; before any choice, the dominant one.
+    chosen_ecosystems = [name for key, name in (("forest", "Dryland forest"),
+                                                ("mangrove", "Mangrove"), ("peatland", "Peatland"))
+                         if any((selections.get(key) or {}).get(pw) for pw in
+                                ("protect", "manage", "restore"))]
+    tags["NbS Pathway: selected ecosystem(s) (Dryland forest / Mangrove / Peatland)"] = (
+        _join(chosen_ecosystems, " / ") or tags.get("Threat: Forest / Mangrove / Peatland"))
     run_duration = ((benefit.get("assumptions") or {}).get("duration_years")
                     or (pathway.get("duration_years") or {}).get("default"))
     if run_duration:
@@ -703,6 +825,21 @@ def build_context(analyzer, form: dict | None, user_input: dict | None,
         # Same figure as "x duration", so the document never quotes two durations.
         tags["NbS Pathway: Duration of protection (10–40 years, default 30)"] = (
             f"{run_duration} years")
+        tags["NbS Pathway: Duration of intervention (10–70 years, default 30)"] = (
+            f"{run_duration} years")
+
+    # Benefit figures the monitoring summary quotes. Gross = before carbon-risk deductions.
+    gross = [(benefit.get(key) or {}).get("total_tco2e") for key in
+             ("avoided_emissions", "arr_sequestration") if (benefit.get(key) or {}).get("applicable")]
+    if any(g is not None for g in gross):
+        tags["Potential Benefit: gross ERR (tCO₂e)"] = _ha(sum(g or 0.0 for g in gross))
+    connectivity = benefit.get("ecological_connectivity") or {}
+    if connectivity.get("applicable"):
+        tags["Potential Benefit: Maintenance of Ecological Connectivity (hectare)"] = _ha(
+            connectivity.get("habitat_ha_total"))
+    habitat_loss = benefit.get("habitat_loss_avoided") or {}
+    if habitat_loss.get("applicable"):
+        tags["Potential Benefit: avoided_loss_ha"] = _ha(habitat_loss.get("habitat_loss_avoided_ha"))
 
     lookup = {_norm(k): v for k, v in tags.items() if v is not None}
 
@@ -723,6 +860,10 @@ def build_context(analyzer, form: dict | None, user_input: dict | None,
         "eco0": ecos[0],
         "eco1": ecos[1],
         "eco2": ecos[2],
+        "wild": {"indicator_rows": wildlife_rows},
+        # "Over [duration] years": the bare number, where the tag itself reads "30 years".
+        "duration_number": (str(run_duration) if run_duration else
+                            "[NbS Pathway: Duration of intervention (10–70 years, default 30)]"),
         # Occurrence-routed by the feasibility converter: odd `X tonnes` = avoided, even =
         # sequestered. Unfilled -> the literal bracket text, same as any other tag.
         "benefit_avoided_tco2e": (
@@ -774,4 +915,24 @@ if __name__ == "__main__":
     _c = build_context(_an, None, None)
     assert _c["eco0"]["activities_all"] == "M1", _c["eco0"]["activities_all"]
     assert _c["t"]("NbS Pathway: Protect / Manage / Restore") == "Manage"
+    assert _c["t"]("NbS Pathway: selected ecosystem(s) (Dryland forest / Mangrove / Peatland)") \
+        == "Dryland forest"
+    # Wildlife: only the ticked code is "chosen"; its indicators come from the catalogue.
+    _an.intervention_eligibility_json["conservation_actions"] = {"actions": [
+        {"code": "1.1", "conservation_action": "Site/area protection",
+         "conservation_activity": "Protect habitat."},
+        {"code": "2.1", "conservation_action": "Site/area management",
+         "conservation_activity": "Manage the area."}]}
+    _an.benefit_json["assumptions"]["selections"]["wildlife"] = {"activities": ["2.1"]}
+    _row = {"benefit": "B", "indicator": "I", "unit": "ha", "frequency": "Annually", "method": "M"}
+    _c = build_context(_an, None, None, wildlife_catalog={"2.1": {"indicators": (_row, _row)}})
+    assert _c["t"]("NbS Pathway: Chosen Wildlife Conservation Activities") == "Manage the area"
+    assert _c["t"]("NbS Pathway: List of Wildlife Conservation Activities") \
+        == "Protect habitat; Manage the area"
+    assert _c["wild"]["indicator_rows"] == [
+        {"benefit": "B", "indicator": "I", "unit": "ha", "freq": "Annually", "source": "M"}]
+    assert [a["selected"] for a in wildlife_actions(
+        _an.intervention_eligibility_json, _an.benefit_json["assumptions"]["selections"])] \
+        == [False, True]
+    assert _c["eco0"]["activities_all"] == "M1"   # a wildlife entry never reads as an ecosystem
     print("context self-check ok")

@@ -29,6 +29,7 @@ from ...utils.common import app_exception_handler, success_handler
 #
 # from ..geo_apis.utils import GeoLogic
 from ...utils.document_generator.v3.prefill import feasibility_prefill
+from ...utils.document_generator.v3.context import wildlife_actions
 from ...utils.document_generator.v3 import boundary_map_path, generate_boundary_map
 from ...utils.cloud_storage import CloudStorage
 
@@ -597,9 +598,15 @@ def projects_details():
 
         # NbS Intervention block: chosen activity count from the pathway-screen selections;
         # duration from the benefit run's assumptions. Both null until benefit has run.
-        activities_selected = sum(
+        # The wildlife conservation picks (4.4's actions the user ticked on the pathway screen)
+        # count with the ecosystems' activities.
+        wildlife_selected = [
+            {key: a[key] for key in ('code', 'conservation_action', 'conservation_activity')}
+            for a in wildlife_actions(analyzer.intervention_eligibility_json if analyzer else None,
+                                      selections) if a['selected']]
+        activities_selected = (sum(
             len((selections.get(key) or {}).get('activities') or [])
-            for key in _ECO_SELECTION_KEYS) or None
+            for key in _ECO_SELECTION_KEYS) + len(wildlife_selected)) or None
 
         # Monitoring-plan card: counts out of the saved F05 plan. Entries logged and
         # monitoring frequency summaries wait for F06.
@@ -643,6 +650,7 @@ def projects_details():
             'intervention': {
                 'duration_years': assumptions.get('duration_years'),
                 'activities_selected': activities_selected,
+                'wildlife_activities': wildlife_selected,
             },
             'documents': documents,
             'monitoring_plan': monitoring_plan,

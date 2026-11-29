@@ -447,6 +447,37 @@ def load_longform_table(layer: str) -> dict[str, dict]:
 
 
 @lru_cache(maxsize=1)
+def load_wildlife_table(layer: str) -> dict[str, dict]:
+    """The wildlife-conservation monitoring catalogue, keyed on IUCN conservation action code.
+
+    Returns {code: {"code", "conservation_action", "activity", "indicators": (rows...)}}, the
+    indicator rows shaped like `load_longform_table`'s. Read once per process; tuples because
+    the cache is shared across threads."""
+    df = pd.read_csv(layer_path(layer), dtype=str).fillna("")
+
+    required = {"code", "conservation_action", "activity", "benefit_category", "benefit",
+                "indicator", "unit", "frequency", "method", "reference", "definition"}
+    missing = required - set(df.columns)
+    if missing:
+        raise ValueError(f"{layer} is missing columns {sorted(missing)}.")
+
+    table: dict[str, dict] = {}
+    for r in df.to_dict("records"):
+        slot = table.setdefault(r["code"].strip(), {
+            "code": r["code"].strip(),
+            "conservation_action": r["conservation_action"].strip(),
+            "activity": r["activity"].strip(),
+            "indicators": [],
+        })
+        slot["indicators"].append({key: r[key].strip() for key in (
+            "benefit_category", "benefit", "indicator", "unit", "frequency", "method",
+            "reference", "definition")})
+    for slot in table.values():
+        slot["indicators"] = tuple(slot["indicators"])
+    return table
+
+
+@lru_cache(maxsize=1)
 def _soil_class_rows(layer: str) -> tuple[tuple[int, str, str, str], ...]:
     """The soil lookup CSV as (code, name, hex, description) rows. Read once per process."""
     df = pd.read_csv(layer_path(layer)).fillna("")

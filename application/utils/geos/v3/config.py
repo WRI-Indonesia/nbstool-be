@@ -115,6 +115,12 @@ ACTIVITY_TABLE = "canonical_v3_activities.csv"
 # canonical_v3_activities and have no id anywhere yet).
 LONGFORM_TABLE = "activities_longform_v3.csv"
 
+# The wildlife-conservation monitoring catalogue: one row per IUCN conservation action code x
+# indicator, for the activities 4.4 (`conservation actions`) returns. Built by
+# pathway/build_wildlife_catalog.py from the team's "Wildlife Conservation Longform" and "FINAL
+# indicators" sheets; sits beside LONGFORM_TABLE under V3_BUCKET. Joined BY CODE.
+WILDLIFE_LONGFORM_TABLE = "wildlife_conservation_longform_v3.csv"
+
 # ============================ F02-P3 THREAT ============================
 # Twelve rasters, ALL UNDER THE `threat/` PREFIX, and the prefix is load-bearing. Four of these
 # filenames also exist at the v3 root as DIFFERENT, MUCH SMALLER PRODUCTS -- `risk_fire_v3.tif` is

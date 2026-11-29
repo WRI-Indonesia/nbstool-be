@@ -1652,12 +1652,19 @@ paths:
                     activities/benefits content (empty activities list =
                     all of a toggled-on pathway; an ecosystem left out
                     counts as all toggles off); never the quantification.
+                    A fourth key, `wildlife`, carries the Wildlife
+                    Conservation card's picks as `{activities: [codes]}`,
+                    the `code` values of the `conservation actions` line.
+                    It has no pathway toggles and its list is literal: empty
+                    or missing means none chosen.
                   examples:
                     - forest:
                         protect: true
                         manage: false
                         restore: true
                         activities: ["111", "321"]
+                      wildlife:
+                        activities: ["1.1", "2.1", "4.3"]
                 people_benefits:
                   type: object
                   description: >-
@@ -2867,6 +2874,34 @@ paths:
                                                 pathway runs stored before it existed
                                               examples:
                                                 - Savanna
+                          wildlife_activities:
+                            type: array
+                            description: >-
+                              the wildlife conservation actions found for this
+                              project area, with the pathway-screen picks
+                              marked. Empty when none apply. Join to the
+                              catalogue's `wildlife_activities` by `code` for
+                              the indicators
+                            items:
+                              type: object
+                              properties:
+                                code:
+                                  type: string
+                                  description: IUCN Conservation Actions code.
+                                  examples: ["2.1"]
+                                conservation_action:
+                                  type: string
+                                  examples: [Site/area management]
+                                conservation_activity:
+                                  type: [string, "null"]
+                                  description: >-
+                                    the activity sentence; null for analysis
+                                    runs stored before it existed
+                                selected:
+                                  type: boolean
+                                  description: >-
+                                    true when the code is in
+                                    `selections.wildlife.activities`
           description: Success
         "400":
           $ref: "#/components/responses/Bad Request"
@@ -2955,6 +2990,11 @@ paths:
                     `mpPlan` carries the F05 plan (the frontend's collectPlan
                     shape) and is what fills the docx -- chosen activities per
                     ecosystem and pathway, and the indicator tables' rows.
+                    `mpPlan.wildlife.activities` (optional) carries the
+                    wildlife conservation activities in the same activity
+                    shape (`name`, `groups[].items[]`, plus `code`); when it
+                    is absent the document lists the pathway-screen picks
+                    with every catalogue indicator of each.
                   examples:
                     - mpActivities: [fo-pro-1]
                       mpPlan:
@@ -3057,6 +3097,30 @@ paths:
                                     type: string
                                   definition:
                                     type: string
+                      wildlife_activities:
+                        type: array
+                        description: >-
+                          the wildlife conservation activities, one item per
+                          IUCN Conservation Actions code, each with its
+                          indicator rows (same row shape as `activities`).
+                          Several codes can share one activity sentence and
+                          so the same indicators. Empty when the catalogue
+                          is not available
+                        items:
+                          type: object
+                          properties:
+                            code:
+                              type: string
+                              examples: ["2.1"]
+                            conservation_action:
+                              type: string
+                              examples: [Site/area management]
+                            activity:
+                              type: string
+                            indicators:
+                              type: array
+                              items:
+                                type: object
           description: Success
         "400":
           $ref: "#/components/responses/Bad Request"
@@ -3977,7 +4041,24 @@ components:
               type: [integer, "null"]
             activities_selected:
               type: [integer, "null"]
-              description: distinct chosen activity ids across ecosystems
+              description: >-
+                chosen activities across the ecosystems plus the chosen
+                wildlife conservation activities
+            wildlife_activities:
+              type: array
+              description: >-
+                the wildlife conservation activities chosen on the pathway
+                screen; empty when none
+              items:
+                type: object
+                properties:
+                  code:
+                    type: string
+                    examples: ["2.1"]
+                  conservation_action:
+                    type: string
+                  conservation_activity:
+                    type: [string, "null"]
         documents:
           type: array
           description: the Project documents table (Feasibility, Monitoring

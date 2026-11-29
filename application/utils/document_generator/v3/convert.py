@@ -305,20 +305,24 @@ def _first_paragraph_text(tr, text: str) -> None:
 # Expressions must stay BRACKET-FREE (`eco0.label`, never `ecos[0].label`): a merged table cell
 # is visited once per grid slot, and a revisit re-converts any text still containing `[`, which
 # would wrap the index of a subscripted expression in a nested tag.
-def _eco_field(field):
-    #  n == 1: the prose paragraph -> generic. n in 2..7: two tables x 3 blocks -> (n-2) % 3.
-    return lambda n: None if n == 1 else "eco%d.%s" % ((n - 2) % 3, field)
+# RE-DERIVED FOR THE 2026-11-28 DRAFT: the Summary now quotes the eligible areas and the chosen
+# activities too, so those tags have TWO prose occurrences before the tables, and the ecosystem
+# label is no longer in the prose at all.
+def _eco_field(field, prose=2):
+    #  n <= prose: prose paragraphs -> generic. Then two tables x 3 blocks -> (n-prose-1) % 3.
+    return lambda n: None if n <= prose else "eco%d.%s" % ((n - prose - 1) % 3, field)
 
 
 def _chosen_activities(n):
-    # n == 1: prose. n in 2..10: Selected Activities table, 3 blocks x Protect/Manage/Restore.
-    # n in 11..13: Monitoring Indicators, one per ecosystem, all interventions merged.
-    if n == 1:
+    # n in 1..2: prose (Summary, Project Activity Type). n in 3..11: Selected Activities table,
+    # 3 blocks x Protect/Manage/Restore. n in 12..14: Monitoring Indicators, one per ecosystem,
+    # all interventions merged.
+    if n <= 2:
         return None
-    if n <= 10:
-        intervention = ("protect", "manage", "restore")[(n - 2) % 3]
-        return "eco%d.activities_%s" % ((n - 2) // 3, intervention)
-    return "eco%d.activities_all" % (n - 11)
+    if n <= 11:
+        intervention = ("protect", "manage", "restore")[(n - 3) % 3]
+        return "eco%d.activities_%s" % ((n - 3) // 3, intervention)
+    return "eco%d.activities_all" % (n - 12)
 
 
 # The feasibility template repeats `[Potential Benefit: X tonnes]` in avoided/sequestered pairs
@@ -339,7 +343,11 @@ FEASIBILITY_OCCURRENCES = {
 }
 
 MONITORING_OCCURRENCES = {
-    "Threat: Forest / Mangrove / Peatland": _eco_field("label"),
+    "Threat: Forest / Mangrove / Peatland": _eco_field("label", prose=0),
+    # "Over [duration] years" in the Summary wants the bare number; the second use ("over a
+    # protection duration of [duration]") reads the tag's own "30 years".
+    "NbS Pathway: Duration of intervention (10–70 years, default 30)": (
+        lambda n: "duration_number" if n == 1 else None),
     "NbS Pathway: hectare area eligible to protect": _eco_field("protect_ha"),
     "NbS Pathway: hectare area eligible to manage": _eco_field("manage_ha"),
     "NbS Pathway: hectare area eligible to restore": _eco_field("restore_ha"),
@@ -354,22 +362,39 @@ INDICATOR_HEADER = "Benefit Category"
 INDICATOR_COLUMNS = ("category", "benefit", "indicator", "unit", "freq", "source")
 
 
+# The "Wildlife Conservation Activities" indicator table (2026-11-28 draft) has no Benefit
+# Category column: Benefit | Indicators | Unit | frequency | Methodology. It is found by its
+# first header cell and fed from `wild.indicator_rows`.
+WILDLIFE_HEADER = ("Benefit", "Indicators")
+WILDLIFE_COLUMNS = ("benefit", "indicator", "unit", "freq", "source")
+
+
 def _inject_indicator_rows(doc) -> int:
     """Append `{%tr for i in ecoN.indicator_rows %}` + data row + endfor to each indicator
-    table, in document order. Returns how many tables were wired."""
+    table, in document order (and the same over `wild.indicator_rows` for the wildlife table).
+    Returns how many tables were wired."""
     count = 0
+    wired = 0
     for table in doc.tables:
         # The header row that names the columns is the one containing INDICATOR_HEADER (it may
         # sit below a title row); clone it as the shape template so the injected row inherits
         # the table's grid and formatting.
         template_row = next((r for r in table.rows
                              if any(INDICATOR_HEADER in c.text for c in r.cells)), None)
+        columns, source = INDICATOR_COLUMNS, "eco%d.indicator_rows" % count
+        if template_row is None:
+            template_row = next((r for r in table.rows if tuple(
+                c.text.strip() for c in r.cells[:2]) == WILDLIFE_HEADER), None)
+            columns, source = WILDLIFE_COLUMNS, "wild.indicator_rows"
+        else:
+            count += 1
         if template_row is None:
             continue
+        wired += 1
 
         data_tr = _control_row(template_row)
         template_row._tr.getparent().append(data_tr)
-        for cell_tc, field in zip(data_tr.findall(f"{_NS}tc"), INDICATOR_COLUMNS):
+        for cell_tc, field in zip(data_tr.findall(f"{_NS}tc"), columns):
             p = cell_tc.find(f"{_NS}p")
             r = p.makeelement(f"{_NS}r", {})
             t = p.makeelement(f"{_NS}t", {})
@@ -379,13 +404,12 @@ def _inject_indicator_rows(doc) -> int:
 
         open_tr = _control_row(template_row)
         data_tr.addprevious(open_tr)
-        _first_paragraph_text(open_tr, "{%%tr for i in eco%d.indicator_rows %%}" % count)
+        _first_paragraph_text(open_tr, "{%%tr for i in %s %%}" % source)
 
         close_tr = _control_row(template_row)
         data_tr.addnext(close_tr)
         _first_paragraph_text(close_tr, "{%tr endfor %}")
-        count += 1
-    return count
+    return wired
 
 
 # Figures: the drafts carry a stand-in picture in the paragraph right before each of these
