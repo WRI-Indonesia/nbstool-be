@@ -15,8 +15,8 @@
 #     available for a rollback;
 #   - the smoke step must pass before anything is pushed or deployed;
 #   - the deploy waits for the rollout and fails the build if it does not finish;
-#   - surge-first rollout (--max-surge 1 --max-unavailable 0 --min-ready 180s): an old VM is
-#     removed only after its replacement has been running for 3 minutes;
+#   - surge-first rollout (--max-surge 1 --max-unavailable 0): an old VM is
+#     removed only after its replacement is up (gcloud's GA track has no --min-ready);
 #   - container env from an env file, so a secret containing a comma survives;
 #   - no startup script: the Python beta container no longer runs on these VMs;
 #   - the rollback command (with the template the group ran before) is printed at the end;
@@ -140,7 +140,7 @@ steps:
       SIZE=$$(gcloud compute instance-groups managed describe ${_MIG_NAME} --zone ${_ZONE} \
         --format='value(targetSize)')
       [ -n "$$SIZE" ] || { echo "ERROR: cannot read the size of ${_MIG_NAME}"; exit 1; }
-      ROLLBACK="gcloud compute instance-groups managed rolling-action start-update ${_MIG_NAME} --zone ${_ZONE} --version template=$$PREV --replacement-method substitute --max-surge 1 --max-unavailable 0 --min-ready 180s"
+      ROLLBACK="gcloud compute instance-groups managed rolling-action start-update ${_MIG_NAME} --zone ${_ZONE} --version template=$$PREV --replacement-method substitute --max-surge 1 --max-unavailable 0"
       echo "current template: $${PREV:-none}, target size: $$SIZE"
 
       # Env file, not --container-env: that flag splits on commas inside secret values.
@@ -191,7 +191,7 @@ steps:
         --replacement-method substitute \
         --version "template=$$TEMPLATE" \
         --zone ${_ZONE} \
-        --max-surge 1 --max-unavailable 0 --min-ready 180s
+        --max-surge 1 --max-unavailable 0
 
       # Empty group: the update only set the template; there is nothing to wait for.
       if [ "$$SIZE" = 0 ]; then
