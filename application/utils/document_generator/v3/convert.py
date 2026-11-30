@@ -430,8 +430,15 @@ def _inject_indicator_rows(doc) -> int:
             continue
         wired += 1
 
-        data_tr = _control_row(template_row)
+        # The data row takes its SHAPE from the draft's own empty body rows under the header,
+        # not from the header: a header clone carries the header's shading and bold into every
+        # indicator row. Those empty rows are the placeholders the loop replaces, so they go.
+        blanks = [r for r in table.rows
+                  if r._tr is not template_row._tr and not "".join(r._tr.itertext()).strip()]
+        data_tr = _control_row(blanks[0] if blanks else template_row)
         template_row._tr.getparent().append(data_tr)
+        for blank in blanks:
+            blank._tr.getparent().remove(blank._tr)
         for cell_tc, field in zip(data_tr.findall(f"{_NS}tc"), columns):
             p = cell_tc.find(f"{_NS}p")
             r = p.makeelement(f"{_NS}r", {})
