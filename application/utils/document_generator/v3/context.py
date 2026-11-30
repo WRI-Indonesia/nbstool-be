@@ -103,6 +103,9 @@ def _site_characterisation_tags(si: dict, pathway: dict) -> dict:
     location = _join([si.get("village"), si.get("subdistrict"), si.get("district"),
                       si.get("province")])
     tags["Site Characterisation: Villages, Sub-District, District, Province"] = location
+    # The 2026-11-30 cover page drops the category from these two.
+    tags["Villages, Sub-District, District, Province"] = location
+    tags["Country"] = si.get("country")
     tags["Site Characterisation: Administrative Location"] = _join(
         [si.get("district"), si.get("province"), si.get("country")])
 
@@ -111,6 +114,9 @@ def _site_characterisation_tags(si: dict, pathway: dict) -> dict:
     tags["Site Characterisation: number of"] = _ha(project_area)
     tags["Site Characterisation: total AOI (ha)"] = _ha(project_area)
     tags["Site Characterisation: Total Project Area in Hectares"] = _ha(project_area)
+    tags["Site Characterisation: Total Project Area (ha)"] = _ha(project_area)
+    tags["Site Characterisation: total project area"] = (
+        f"{_ha(project_area)} ha" if _ha(project_area) else None)
 
     by_eco = {e.get("name"): e for e in si.get("ecosystems", []) if isinstance(e, dict)}
     tags["Site Characterisation: percentage of peatland number area"] = _pct(
@@ -124,6 +130,11 @@ def _site_characterisation_tags(si: dict, pathway: dict) -> dict:
         dominant_eco.get("name") if dominant_eco else None)
     tags["Site Characterisation: dominant ecosystem type"] = (
         dominant_eco.get("name") if dominant_eco else None)
+    tags["Site Characterisation: ecosystem type"] = (
+        dominant_eco.get("name") if dominant_eco else None)
+    natural_ha = sum(e.get("area") or 0 for e in si.get("ecosystems", [])
+                     if isinstance(e, dict) and e.get("name") != "Other/Unclassified")
+    tags["Nature: area of natural habitat ha"] = _ha(natural_ha) if natural_ha else None
 
     # Terrain (1.4).
     tags["Site Characterisation: elevation class"] = _label(si.get("predominant_elevation_dict"))
@@ -150,6 +161,11 @@ def _site_characterisation_tags(si: dict, pathway: dict) -> dict:
         [c.get("name") for c in named[:3]])
     tags["Site Characterisation: Land cover class"] = (
         named[0].get("name") if named else None)
+    tags["Site Characterisation: top 3 land cover categories"] = (
+        tags["Site Characterisation: top 3 land cover class"])
+    # the draft's own typo, in the Summary
+    tags["Site Characterisation: top 3 land cover classbasel"] = (
+        tags["Site Characterisation: top 3 land cover class"])
     for position, ordinal in enumerate(("1st", "2nd", "3rd")):
         row = named[position] if position < len(named) else {}
         tags[f"Site Characterisation: {ordinal} land cover class"] = row.get("name")
@@ -181,6 +197,33 @@ def _site_characterisation_tags(si: dict, pathway: dict) -> dict:
     ])
     tags["Site Characterisation: Flood/Tropical typhoon/Landslide/Drought/Fire risk"] = risks
     tags["Site Characterisation: Flood / Tropical typhoon / Landslide / Drought / Fire risk"] = risks
+    # Listed as "pressures", so a hazard rated "No risk" is left out of this one.
+    tags["Threat: natural disaster risk (flooding / forest fire / drought / typhoon / landslide "
+         "/ extreme climate)"] = _join(
+        f"{name} ({_label(si.get(key))})"
+        for name, key in (("Flood", "flood_risk_dict"), ("Tropical typhoon", "typhoon_risk_dict"),
+                          ("Landslide", "landslide_risk_dict"), ("Drought", "drought_risk_dict"),
+                          ("Fire", "fire_risk_dict"))
+        if _label(si.get(key)) and _label(si.get(key)) != "No risk")
+    # "exposed to [deforestation risk] and [fire risk]": each names the pressure and its level.
+    at_risk = si.get("deforestation_risk_share_percentage")
+    if isinstance(at_risk, (int, float)):
+        # 1.6's figure is a RANK: where the site's forest sits among the country's by risk.
+        tags["Threat: deforestation risk"] = (
+            f"deforestation risk (within the top {_pct(at_risk)}% of the country's forest)")
+    if _label(si.get("fire_risk_dict")):
+        tags["Threat: fire risk"] = f"fire risk ({_label(si.get('fire_risk_dict'))})"
+    # Tags that stand for a VARIABLE NAME in a list ("pressures may result in continued
+    # [habitat degradation], [forest loss]"; "monitoring variables ... includes [forest cover],
+    # ..."), not for a measured value: they read as their own wording.
+    for label in ("Site Characterisation: forest loss", "Site Characterisation: land-use change",
+                  "Site Characterisation: fire occurrence", "Threat: habitat degradation",
+                  "Nature: forest cover", "Nature: habitat extent and condition",
+                  "Nature: Forest Landscape Integrity Index (FLII)", "Nature: species richness",
+                  "Nature: occurrence and abundance of threatened/protected species",
+                  "Nature: habitat connectivity", "Nature: ecosystem condition"):
+        tags[label] = label.split(": ", 1)[1]
+    tags["Site Characterisation: fire occurrence/fire frequency"] = "fire occurrence and frequency"
 
     # The boundary map is always drawn as Figure 2 (convert.FIGURE_VARIABLES).
     tags["Site Characterisation: Project Boundary Map"] = "Figure 2"
@@ -245,17 +288,37 @@ def _threat_tags(threat: dict) -> dict:
     tags["Threat: disturbed / degraded area (ha)"] = _ha(tab.get("disturbed_area_ha"))
     tags["Threat: disturbed /degraded area (ha)"] = _ha(tab.get("disturbed_area_ha"))
     tags["Threat: percentage of disturbed area"] = _pct(tab.get("disturbed_percentage"))
+    tags["Threat: X ha"] = (f"{_ha(tab.get('disturbed_area_ha'))} ha"
+                            if _ha(tab.get("disturbed_area_ha")) else None)
+    # "the selected <ecosystem> area lost [X] ha ... / experienced [X] ha of disturbance": both
+    # from the SAME tab as the ecosystem named (routed by convert.FEASIBILITY_OCCURRENCES).
+    tags["Threat: X (loss)"] = _ha(tab.get("forest_loss_ha", tab.get("converted_loss_ha")))
+    tags["Threat: X (disturbed)"] = _ha(tab.get("disturbed_area_ha"))
+    if tab is peatland and peatland.get("fire_risk") not in (None, "", "-"):
+        # One fire rating per document: a peat site quotes the peat tab's, as its own paragraph does.
+        tags["Threat: fire risk"] = f"fire risk ({peatland.get('fire_risk')})"
     loss = dryland.get("forest_loss_ha")
     if loss is None:
         loss = peatland.get("converted_loss_ha")
     tags["Threat: forest disturbed and converted/loss (ha)"] = _ha(loss)
     tags["Site Characterisation: forest loss area"] = _ha(loss)
 
-    drivers = (tab.get("drivers") or {})
-    non_natural = drivers.get("non_natural") or []
+    # The peatland tab carries no driver lists; a peat-dominated site quotes the forest tab's.
+    drivers = tab.get("drivers") or dryland.get("drivers") or mangrove.get("drivers") or {}
+    # The mangrove tab writes "None detected" into an empty list; that is not a driver.
+    non_natural = [d for d in drivers.get("non_natural") or [] if d != "None detected"]
     tags["Threat: Main pressure (Logging / Road access / Agriculture Expansion / Settlement / "
          "Mining / Coastal conversion / Drainage / risk)"] = (
         mangrove.get("main_pressure") if tab is mangrove else _join(non_natural))
+    natural = [d for d in drivers.get("natural") or [] if d != "None detected"]
+    tags["Threat: main threats"] = _join(non_natural)
+    tags["Threat: other spatially detected threats"] = _join(natural)
+    for position, threat_name in enumerate((non_natural + natural)[:3], start=1):
+        tags[f"Threat: threat {position}"] = threat_name
+    ratings = [peatland.get(key) for key in ("canal_proximity", "drainage_pressure", "fire_risk")]
+    if all(r and r != "-" for r in ratings):
+        tags["Threat: High / Moderate / Low"] = (
+            f"{ratings[0]}, {ratings[1]} and {ratings[2]} respectively")
     tags["Threat: driver 1"] = non_natural[0] if len(non_natural) > 0 else None
     tags["Threat: driver 2"] = non_natural[1] if len(non_natural) > 1 else None
     tags["Threat: natural drivers (flooding / forest fire / drought / typhoon / landslide / "
@@ -264,6 +327,9 @@ def _threat_tags(threat: dict) -> dict:
     # 7.3 land degradation. The share is of the area the layer assessed (its three classes).
     degradation = threat.get("land degradation", {})
     tags["Threat: degraded area (ha)"] = _ha(degradation.get("degraded_ha"))
+    # The annex copy of the same sentence pairs this name with "percentage of degraded land".
+    tags["Threat: hectare of total disturbed area"] = _ha(degradation.get("degraded_ha"))
+    tags["Threat:degraded area (ha)"] = _ha(degradation.get("degraded_ha"))   # the draft's spacing
     tags["Threat: remaining stable"] = _ha(degradation.get("stable_ha"))
     assessed = sum(degradation.get(key) or 0 for key in ("degraded_ha", "stable_ha", "improved_ha"))
     if assessed:
@@ -349,6 +415,28 @@ def _nature_tags(nature: dict) -> dict:
     summary = nature.get("iucn_summary") or {}
     endangered = sum(summary.get(code, 0) for code in ("CR", "EN", "VU"))
     tags["Nature: number of endangered species"] = endangered if summary else None
+    tags["Nature: number of threatened species"] = endangered if summary else None
+    tags["Nature: number of species"] = nature.get("total_wildlife_species")
+    over_90 = nature.get("over_90_species") or {}
+    for code in ("CR", "EN", "VU"):
+        tags[f"Nature: number of {code} species"] = summary.get(code, 0) if summary else None
+        tags[f"Nature: number of {code} species (>90% habitat)"] = over_90.get(code.lower())
+    if summary and nature.get("total_wildlife_species") is not None:
+        tags["Nature: species richness / threatened species"] = (
+            f"{nature.get('total_wildlife_species')} wildlife species, {endangered} of them "
+            "threatened")
+    if integrity:
+        tags["Nature: forest integrity condition"] = f"{str(integrity).lower()} forest integrity"
+    # Charismatic species: the recorded (GBIF) key species, called keystone in earlier drafts.
+    tags["Nature: number of charismatic species (GBIF)"] = len(key_species) or None
+    tags["Nature: charismatic species"] = _join(key_species)
+    tags["Nature: key species/habitat types"] = _join(key_species)
+    tags["Nature: charismatic species names (comma-separated, with \"and\" before the final "
+         "species)"] = tags["Nature: keystone species names (comma-separated, with \"and\" "
+                            "before the final species)"]
+    tags["Nature: plant species occurrence count (GBIF, 2000\u20132025)"] = nature.get(
+        "plant_number_of_species")
+    tags["Nature: plant species occurence"] = nature.get("plant_number_of_species")
 
     kba_names = [k.get("overlapping_key_biodiversity_name")
                  for k in nature.get("overlapping_key_biodiversity_areas", [])
@@ -361,12 +449,23 @@ def _nature_tags(nature: dict) -> dict:
         nature.get("overlapping_key_biodiversity_area_percentage"))
     tags["Nature: in percent of total AOI area"] = _pct(
         nature.get("overlapping_key_biodiversity_area_percentage"))
+    tags["Nature: overlap percentage"] = _pct(
+        nature.get("overlapping_key_biodiversity_area_percentage"))
+    tags["Nature: Key Biodiversity Area (KBA)/Protected Area/HCV area"] = _join(kba_names)
 
     # Endangered species by NAME (CR/EN/VU out of the 2.3 inventory list; the counts above come
     # from iucn_summary).
+    # `iucn_status` holds the code (`redlist_category` is the full text, which never matched).
+    # Most threatened first, and five at most: the tag sits in a sentence ("such as ...").
+    threatened = sorted(
+        (s for s in nature.get("species_list", [])
+         if isinstance(s, dict) and s.get("iucn_status") in ("CR", "EN", "VU")),
+        key=lambda s: ("CR", "EN", "VU").index(s.get("iucn_status")))
     tags["Nature: name of endangered species"] = _join(
-        s.get("scientific_name") for s in nature.get("species_list", [])
-        if isinstance(s, dict) and s.get("redlist_category") in ("CR", "EN", "VU"))
+        s.get("scientific_name") for s in threatened[:5])
+    # "biodiversity values, including [...], may become increasingly vulnerable"
+    for tag in ("Nature: threatened species / important habitats", "Nature: species names"):
+        tags[tag] = tags["Nature: name of endangered species"] or _join(key_species)
 
     # Bare variants the template also uses.
     tags["Nature: keystone species names"] = tags["Nature: keystone species"]
@@ -511,11 +610,20 @@ def _form_tags(form: dict) -> dict:
         for tag in tag_names:
             tags[tag] = value
 
+    # The 2026-11-30 draft's wording for the same form answers.
+    for key, tag in (("seHouseholds", "People: Number of Households"),
+                     ("seIncome", "People: Average Household Income"),
+                     ("seExpenditure", "People: Average Household Expenditure")):
+        if form.get(key) not in (None, "", [], {}) and not isinstance(form.get(key), (list, dict)):
+            tags[tag] = form.get(key)
+
     matrix = form.get("seMatrix")
     if matrix:
         total = _sum_numeric_leaves(matrix)
         if total:
             tags["People: Total Population in The Project Area"] = f"{total:,.0f}"
+            tags["People: Total Number of Population"] = f"{total:,.0f}"
+            tags["People: number of people"] = f"{total:,.0f} people"
 
     villages = form.get("seVillages")
     if isinstance(villages, list) and villages:
@@ -532,12 +640,28 @@ def _form_tags(form: dict) -> dict:
             " / ".join(f"{gender.get(g, 0) / population * 100:.1f}% {g.title()}"
                        for g in ("male", "female", "other")))
     tags["People: Age Group Within Project Area"] = _age_structure(totals["age"])
+    for sex, plural in (("male", "men"), ("female", "women")):
+        if sex in gender:
+            tags[f"People: {sex.title()} Population"] = f"{gender[sex]:,.0f}"
+            tags[f"People: number of {plural}"] = f"{gender[sex]:,.0f}"
+    # The form has three age bands; only the first lines up with the draft's four groups
+    # (children / youth / adults / older persons), so the other three stay for manual fill.
+    if population and _AGE_BANDS[0] in totals["age"]:
+        tags["People: Children Percentage"] = f"{totals['age'][_AGE_BANDS[0]] / population * 100:.2f}"
+    disabled = _num(form.get("seDisabilities"))
+    if population and disabled is not None and disabled <= population:
+        tags["People: Percentage of Persons with Disabilities"] = f"{disabled / population * 100:.2f}"
 
     iplc = form.get("seIplc")
     if isinstance(iplc, list):
         names = _join(g.get("name") if isinstance(g, dict) else g for g in iplc)
-        for tag in _IPLC_TAGS:
+        for tag in _IPLC_TAGS + ("People: Name of IP&LC or Ethnic Group",):
             tags[tag] = names
+        # "majority": the group with the most individuals, the first one when none is counted.
+        groups = [g for g in iplc if isinstance(g, dict) and g.get("name")]
+        if groups:
+            tags["People: ethnic group majority name"] = max(
+                groups, key=lambda g: _num(g.get("individuals")) or 0)["name"]
 
     employment = form.get("seEmployment")
     if isinstance(employment, dict):
@@ -554,13 +678,29 @@ def _form_tags(form: dict) -> dict:
         top = dict(sorted(livelihood.items(), key=lambda kv: -(_num(kv[1]) or 0))[:3])
         tags["People: Type of livelihood (Agriculture, Forestry, Fishery)"] = _counts_by_label(top)
     tags["People: Household based on livelihood"] = _counts_by_label(form.get("seHhLivelihood"))
+    hh_livelihood = form.get("seHhLivelihood")
+    if isinstance(hh_livelihood, dict) and any(_num(v) for v in hh_livelihood.values()):
+        top_slug = max(hh_livelihood, key=lambda k: _num(hh_livelihood[k]) or 0)
+        tags["People: Dominant Livelihood"] = _LIVELIHOOD_LABELS.get(
+            top_slug, top_slug.replace("-", " "))
 
     # Shares of the households answer. Bare numbers: the template writes "percent" after them.
     households = _num(form.get("seHouseholds"))
-    for key, tag in (("seElectricity", "People: electricity%"), ("seWash", "People: WASH%")):
+    for key, tag, alias in (
+            ("seElectricity", "People: electricity%",
+             "People: Percentage of Households with Electricity Access"),
+            ("seWash", "People: WASH%", "People: Percentage of Households with WASH Access"),
+            # The form counts HOUSEHOLDS in poverty / undernourished; the draft's "% of the
+            # population" is filled with the household share.
+            # `poverty%` / `undernourished%` themselves are the project's TARGETS ("decrease
+            # poverty by ..."), not this baseline, so they have no tag here.
+            ("sePoverty", None, "People: Percentage of Population in Poverty"),
+            ("seUndernourished", None, "People: Percentage of Undernourished Population")):
         count = _num(form.get(key))
         if households and count is not None and count <= households:
-            tags[tag] = f"{count / households * 100:.2f}"
+            tags[alias] = f"{count / households * 100:.2f}"
+            if tag:
+                tags[tag] = tags[alias]
     return {k: v for k, v in tags.items() if v is not None}
 
 
@@ -586,6 +726,8 @@ def _people_tags(people: dict) -> dict:
         "People: Economic Vulnerability": demo.get("economic_vulnerability_level_id"),
         "People: Social Vulnerability": demo.get("social_vulnerability_level_id"),
     }
+    for kind in ("Physical", "Environmental", "Economic", "Social"):
+        tags[f"People: {kind} Vulnerability Class"] = tags[f"People: {kind} Vulnerability"]
     male = demo.get("male_population_percentage")
     female = demo.get("female_population_percentage")
     if male is not None and female is not None:
@@ -665,6 +807,11 @@ def build_context(analyzer, form: dict | None, user_input: dict | None,
     tags.update(_climate_tags(climate))
     tags.update(_threat_tags(threat))
     tags.update(_pathway_tags(pathway, threat))
+    # "[forest loss area] ha ([rate]% per year) ... lost between 2014-2024": the same 1.5 record
+    # as the rate and the period beside it, when the site has one.
+    if isinstance(si.get("historical_deforestation_total_area"), (int, float)):
+        tags["Site Characterisation: forest loss area"] = _ha(
+            si.get("historical_deforestation_total_area"))
     tags.update(_nature_tags(nature))
     tags.update(_people_tags(people))
     tags.update(_form_tags(form or {}))
@@ -792,10 +939,12 @@ def build_context(analyzer, form: dict | None, user_input: dict | None,
     tags["NbS Pathway: Chosen Wildlife Conservation Activities"] = _sentences(wildlife_names)
     tags["NbS Pathway: List of Wildlife Conservation Activities"] = _sentences(
         a["conservation_activity"] or a["conservation_action"] for a in site_wildlife)
+    tags["NbS Pathway: Wildlife Conservation Activities"] = _sentences(wildlife_names)
 
     species_rows = [
         {"taxon_class": s.get("taxon_class"), "scientific_name": s.get("scientific_name"),
-         "redlist_category": s.get("redlist_category")}
+         "redlist_category": s.get("redlist_category"),
+         "aoh": (f"{_pct(s.get('percentage_aoi'))}%" if _pct(s.get("percentage_aoi")) else "")}
         for s in nature.get("species_list", []) if isinstance(s, dict)
     ]
 
@@ -804,6 +953,7 @@ def build_context(analyzer, form: dict | None, user_input: dict | None,
     if all_chosen:
         tags["NbS Pathway: Chosen NbS Activities"] = _join(all_chosen)
         tags["NbS Pathway: x NbS Activities"] = f"{len(all_chosen)} NbS activities"
+        tags["Potential Benefit: number of NbS activities"] = len(all_chosen)
     chosen_pathways = [pw for pw in ("Protect", "Manage", "Restore")
                        if any((selections.get(key) or {}).get(pw.lower())
                               for key in ("forest", "mangrove", "peatland"))]
@@ -832,7 +982,18 @@ def build_context(analyzer, form: dict | None, user_input: dict | None,
     gross = [(benefit.get(key) or {}).get("total_tco2e") for key in
              ("avoided_emissions", "arr_sequestration") if (benefit.get(key) or {}).get("applicable")]
     if any(g is not None for g in gross):
-        tags["Potential Benefit: gross ERR (tCO₂e)"] = _ha(sum(g or 0.0 for g in gross))
+        gross_total = sum(g or 0.0 for g in gross)
+        tags["Potential Benefit: gross ERR (tCO₂e)"] = _ha(gross_total)
+        leakage = ((benefit.get("assumptions") or {}).get("carbon_risk")
+                   or pathway.get("carbon_risk") or {}).get("leakage_percentage")
+        if isinstance(leakage, (int, float)):
+            tags["NbS Pathway: leakage deduction (%)"] = f"{leakage:g}"
+            tags["Potential Benefit: leakage deduction (tCO₂e)"] = _ha(
+                gross_total * leakage / 100)
+    for key, tag in (("avoided_emissions", "Potential Benefit: avoided emissions (tCO₂e)"),
+                     ("arr_sequestration", "Potential Benefit: carbon sequestration (tCO₂e)")):
+        if (benefit.get(key) or {}).get("applicable"):
+            tags[tag] = _ha((benefit.get(key) or {}).get("total_tco2e"))
     connectivity = benefit.get("ecological_connectivity") or {}
     if connectivity.get("applicable"):
         tags["Potential Benefit: Maintenance of Ecological Connectivity (hectare)"] = _ha(
@@ -840,6 +1001,12 @@ def build_context(analyzer, form: dict | None, user_input: dict | None,
     habitat_loss = benefit.get("habitat_loss_avoided") or {}
     if habitat_loss.get("applicable"):
         tags["Potential Benefit: avoided_loss_ha"] = _ha(habitat_loss.get("habitat_loss_avoided_ha"))
+
+    # The 2026-11-30 cover page writes these without their "User input: " category.
+    for bare in ("DD-Month-Year", "Name of Organisation/Institution/Entitiy", "Physical Address",
+                 "Telephone", "Email", "Website"):
+        if tags.get(f"User input: {bare}") not in (None, ""):
+            tags.setdefault(bare, tags[f"User input: {bare}"])
 
     lookup = {_norm(k): v for k, v in tags.items() if v is not None}
 
@@ -855,6 +1022,17 @@ def build_context(analyzer, form: dict | None, user_input: dict | None,
         "land_cover_rest": land_cover_rest,
         "species_rows": species_rows,
         "keystone_present": bool(nature.get("key_species")),
+        "charismatic_present": bool(nature.get("key_species")),
+        "over_90_present": bool((nature.get("over_90_species") or {}).get("count")),
+        "carbon_project": bool((benefit.get("assumptions") or {}).get("carbon_project")),
+        # Occurrence-routed by the feasibility converter (see convert.FEASIBILITY_OCCURRENCES).
+        **{f"eco_type{i + 1}": (name or "[Site Characterisation: ecosystem type]")
+           for i, name in enumerate(([e.get("name") for e in sorted(
+               (e for e in si.get("ecosystems", []) if isinstance(e, dict)
+                and e.get("name") != "Other/Unclassified" and (e.get("area") or 0) > 0),
+               key=lambda e: -(e.get("area") or 0))] + [None] * 3)[:3])},
+        "threat_loss_ha": lookup.get("Threat: X (loss)", "[Threat: X]"),
+        "threat_disturbed_ha": lookup.get("Threat: X (disturbed)", "[Threat: X]"),
         # Flat names, not a subscripted list: the converter's expressions must stay bracket-free
         # (see convert._eco_field).
         "eco0": ecos[0],

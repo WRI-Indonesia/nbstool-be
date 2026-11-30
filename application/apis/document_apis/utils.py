@@ -92,6 +92,7 @@ def generate_extra_tags(session_id: str) -> dict:
     tags = {'User input: DD-Month-Year': datetime.now().strftime('%d %B %Y')}
     if session and session.project_name:
         tags['PROJECT TITTLE'] = session.project_name
+        tags['User Input: Project Name'] = session.project_name   # the 2026-11-30 cover's spelling
     organisation = getattr(current_user, 'organization_name', None)
     if organisation:
         tags['Name of Organisation or Entity'] = organisation

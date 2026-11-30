@@ -39,11 +39,14 @@ from docx.oxml.ns import qn
 
 BRACKET = re.compile(r"\[([^\[\]]+)\]")
 ONLY_IF = re.compile(r"\[only if ([^\[\]]+?)\]")
-END_ONLY_IF = re.compile(r"\[/only if [^\[\]]*\]")
+END_ONLY_IF = re.compile(r"\[/only if[^\[\]]*\]")   # the 2026-11-30 draft closes with a bare one
 
 # Conditions used by [only if ...] spans -> context flag names.
 CONDITIONS = {
     "keystone species present": "keystone_present",
+    "charismatic species recorded": "charismatic_present",
+    "any species has >90% habitat overlap": "over_90_present",
+    "carbon project option = Yes": "carbon_project",
 }
 
 # Repeating table rows. A row whose text contains `marker` is turned into a loop over `var`:
@@ -68,6 +71,7 @@ LOOP_ROWS = [
             "Species taxonomic class": "{{ r.taxon_class }}",
             "Scientific name": "{{ r.scientific_name }}",
             "Species IUCN Red List Category": "{{ r.redlist_category }}",
+            "AoH Threshold": "{{ r.aoh }}",
         },
         "literal": {"[n]": "{{ loop.index }}"},
     },
@@ -96,7 +100,8 @@ def _to_jinja(text: str, counters: dict | None = None, occurrences: dict | None 
     def _cond(match):
         flag = CONDITIONS.get(match.group(1).strip())
         # An unknown condition stays literal, visible in the output rather than silently eaten.
-        return "{%% if %s %%}" % flag if flag else match.group(0)
+        # `-%}` eats the one space the author typed after the marker.
+        return "{%% if %s -%%}" % flag if flag else match.group(0)
 
     def _tag(match):
         tag = match.group(1)
@@ -110,7 +115,7 @@ def _to_jinja(text: str, counters: dict | None = None, occurrences: dict | None 
         return '{{ t("%s") }}' % tag.replace('"', '\\"')
 
     text = ONLY_IF.sub(_cond, text)
-    text = END_ONLY_IF.sub("{% endif %}", text)
+    text = END_ONLY_IF.sub("{% endif -%}", text)
     return BRACKET.sub(_tag, text)
 
 
@@ -202,6 +207,29 @@ _NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 REFERENCE_TABLE_HEADER = "DATA TAG"
 REFERENCE_HEADING = "Data Tag Reference"
 LEGEND_START = "Placeholder key"
+
+
+def _accept_revisions(doc) -> int:
+    """Accept every tracked change in the body, as Word's "Accept All" does.
+
+    python-docx does not see text inside a tracked insertion and still sees tracked deletions'
+    leftovers around them, so a draft saved with unaccepted changes converts the OLD wording and
+    leaves the new brackets unconverted (the 2026-11-30 draft had seven of each). Insertions are
+    unwrapped, deletions removed. Returns how many were handled."""
+    body = doc.element.body
+    handled = 0
+    for tag in ("ins", "moveTo"):
+        for el in list(body.iter(f"{_NS}{tag}")):
+            parent = el.getparent()
+            for child in list(el):
+                el.addprevious(child)
+            parent.remove(el)
+            handled += 1
+    for tag in ("del", "moveFrom"):
+        for el in list(body.iter(f"{_NS}{tag}")):
+            el.getparent().remove(el)
+            handled += 1
+    return handled
 
 
 def _drop_reference_table(doc) -> bool:
@@ -340,6 +368,16 @@ FEASIBILITY_OCCURRENCES = {
     # "[X] individuals attending primary education, [X] ... secondary ... and [X] ... higher".
     "People: Education Level": lambda n: (
         ("education_primary", "education_secondary", "education_higher")[(n - 1) % 3]),
+    # 2026-11-30 draft. "The project zone currently supports [ecosystem type]" (1st, generic),
+    # then "consisting primarily of [..], [..], and [..]": the ecosystems by area.
+    "Site Characterisation: ecosystem type": lambda n: (
+        None if n == 1 else "eco_type%d" % (n - 1) if n <= 4 else None),
+    # "area lost [X] ha of forest cover / experienced [X] ha of disturbance".
+    "Threat: X": lambda n: ("threat_loss_ha", "threat_disturbed_ha")[(n - 1) % 2],
+    # "Over [D] years" / "the [D]-year intervention period" want the bare number; only the 2nd
+    # use ("over a protection duration of [D] .") reads the tag's own "30 years".
+    "NbS Pathway: Duration of intervention (10\u201370 years, default 30)": (
+        lambda n: None if n == 2 else "duration_number"),
 }
 
 MONITORING_OCCURRENCES = {
@@ -434,6 +472,7 @@ def convert(source_path: str, output_path: str, occurrences: dict | None = None)
     counters: dict = {}
 
     # Before anything counts occurrences: the authoring aid is not document content.
+    _accept_revisions(doc)
     _drop_reference_table(doc)
     _convert_figures(doc)
 
