@@ -1,0 +1,146 @@
+# build_runner/Dockerfile.rust
+#
+# Production image of the Rust server (rust/app, binary `nbstool-be`). Used by
+# build_runner/cloudbuild-rust.yaml. Build from the REPO ROOT of a clean clone:
+#   docker build -f build_runner/Dockerfile.rust -t nbstool-rs .
+# Works with the classic builder and with BuildKit (no BuildKit-only syntax). Under BuildKit,
+# build_runner/Dockerfile.rust.dockerignore keeps a working copy's venv/, target/ and .env out
+# of the context; the COPY lines below only take rust/, application/, assets/ and the start
+# script in any case.
+#
+# The runtime image has no Python, no source and no .env. Settings come from the process
+# environment (the instance template's --container-env).
+#
+# Library versions (both stages ubuntu:24.04, as the repo-root Dockerfile):
+#   GDAL 3.8.4 / PROJ 9.4.0 from noble (checked below);
+#   GEOS 3.11.4 built from source and put first on LD_LIBRARY_PATH: it is the GEOS of the
+#   Python's shapely wheel; noble's 3.12.1 changes the last digits of the administrative
+#   boundary areas (1.2). noble's libgdal binds to 3.11.4 as is (same libgeos_c.so.1 soname).
+
+# ---------------------------------------------------------------------------------------------
+# GEOS 3.11.4 (shared libraries only reach the runtime stage)
+# ---------------------------------------------------------------------------------------------
+FROM ubuntu:24.04 AS geos-builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential cmake curl ca-certificates bzip2 \
+    && rm -rf /var/lib/apt/lists/*
+
+# No checksum is published for 3.11.4; this sha256 is of the official release file, which is
+# byte-equal to the GitHub release asset of libgeos/geos 3.11.4.
+ARG GEOS_VERSION=3.11.4
+ARG GEOS_SHA256=364c88ccfc38aa50cf65c700e7b2ae4706ed103326128493dbf750c78d136d2c
+RUN set -e; cd /tmp; \
+    curl -sSfLO "https://download.osgeo.org/geos/geos-${GEOS_VERSION}.tar.bz2"; \
+    echo "${GEOS_SHA256}  geos-${GEOS_VERSION}.tar.bz2" | sha256sum -c -; \
+    tar xjf "geos-${GEOS_VERSION}.tar.bz2"; \
+    cmake -S "geos-${GEOS_VERSION}" -B build -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/opt/geos -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_TESTING=OFF; \
+    cmake --build build -j"$(nproc)"; \
+    cmake --install build; \
+    mkdir /geos-lib; \
+    cp -a /opt/geos/lib/libgeos*.so.* /geos-lib/; \
+    ls -l /geos-lib
+
+# ---------------------------------------------------------------------------------------------
+# shadedrelief.jpg (GET /documents/geopdf): from the basemap-data wheel requirements.txt pins
+# ---------------------------------------------------------------------------------------------
+FROM python:3.12-slim AS basemap-data
+
+RUN set -e; \
+    printf '%s\n' 'basemap-data==1.3.2 --hash=sha256:26e794556c496b26f7714658cdbea5c68cb47d6a8a9fb0e674844fa89c56fc59' > /tmp/req.txt; \
+    pip download --no-cache-dir --no-deps --only-binary=:all: -d /tmp/wheel -r /tmp/req.txt; \
+    python -I -c "import glob, zipfile; zipfile.ZipFile(glob.glob('/tmp/wheel/*.whl')[0]).extract('mpl_toolkits/basemap_data/shadedrelief.jpg', '/tmp/x')"; \
+    echo "e52e46e82d14f7d321a287c9c323603cbe0fe9c25861e191eadfcad4129a39d0  /tmp/x/mpl_toolkits/basemap_data/shadedrelief.jpg" | sha256sum -c -; \
+    mv /tmp/x/mpl_toolkits/basemap_data/shadedrelief.jpg /shadedrelief.jpg
+
+# ---------------------------------------------------------------------------------------------
+# The Rust binary
+# ---------------------------------------------------------------------------------------------
+FROM ubuntu:24.04 AS rust-builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+# pkg-config: gdal-sys finds GDAL through it and uses its prebuilt 3.8 bindings (no libclang).
+# gdal-bin is only here for the driver check below (same libgdal34t64 as the runtime stage).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential pkg-config ca-certificates curl \
+        libgdal-dev gdal-bin \
+    && rm -rf /var/lib/apt/lists/*
+
+# Stop if noble's GDAL is not the proven version or lacks a driver the server uses. Vector
+# drivers are listed by ogrinfo, raster drivers by gdalinfo.
+RUN set -e; \
+    gdalinfo --version; \
+    gdalinfo --version | grep -q '^GDAL 3\.8\.4,' || { echo 'expected GDAL 3.8.4'; exit 1; }; \
+    formats="$(gdalinfo --formats; ogrinfo --formats)"; \
+    for d in GTiff VRT MEM PNG JPEG 'ESRI Shapefile' LIBKML; do \
+        echo "$formats" | grep -q "^  $d -" || { echo "GDAL driver missing: $d"; exit 1; }; \
+    done; \
+    echo "$formats" | grep -q '^  PDF -raster,vector- (rw' || { echo 'GDAL PDF driver cannot write'; exit 1; }; \
+    echo "PROJ $(pkg-config --modversion proj)"
+
+# The toolchain the port was proven with (crates are edition 2024).
+ARG RUST_TOOLCHAIN=1.100.0
+ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+        | sh -s -- -y --no-modify-path --profile minimal --default-toolchain "$RUST_TOOLCHAIN"
+
+# rust/ holds the path crates (app -> api -> geo, vector, fig, docx, doccontext) and
+# rust/.cargo/config.toml; application/ holds the mail templates and index.html the api crate
+# embeds. No dependency-cache layer: Cloud Build starts every build with an empty Docker cache.
+COPY rust /src/rust
+COPY application /src/application
+# --locked: the dependency versions the proofs ran, never re-resolved.
+ARG CARGO_BUILD_JOBS=default
+RUN cd /src/rust/app \
+    && cargo build --release --locked \
+    && install -m 0755 target/release/nbstool-be /usr/local/bin/nbstool-be
+
+# ---------------------------------------------------------------------------------------------
+# Runtime
+# ---------------------------------------------------------------------------------------------
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+# libgdal34t64: GDAL 3.8.4 with PROJ, gdal-data and proj-data (their paths are compiled in: do
+# not set GDAL_DATA / PROJ_DATA). ca-certificates: GDAL /vsicurl uses the system CA bundle.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libgdal34t64 ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Same GDAL options as the repo-root Dockerfile.
+ENV GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR \
+    VSI_CACHE=TRUE \
+    VSI_CACHE_SIZE=16777216 \
+    GDAL_CACHEMAX=256 \
+    GDAL_HTTP_MAX_RETRY=3 \
+    GDAL_HTTP_RETRY_DELAY=1
+
+COPY --from=geos-builder /geos-lib/ /opt/geos/lib/
+ENV LD_LIBRARY_PATH=/opt/geos/lib
+
+WORKDIR /app
+ENV NBSTOOL_HOME=/app
+# Run-time files read from NBSTOOL_HOME: the three document templates and shadedrelief.jpg.
+COPY assets/feasibility_v3_template.docx assets/monitoring_v3_template.docx assets/ccb_template.docx /app/assets/
+COPY --from=basemap-data /shadedrelief.jpg /app/assets/shadedrelief.jpg
+COPY --from=rust-builder /usr/local/bin/nbstool-be /usr/local/bin/nbstool-be
+COPY build_runner/entrypoint-rust.sh /usr/local/bin/entrypoint-rust.sh
+# strip CR in case the build context is a Windows checkout (core.autocrlf=true)
+RUN sed -i 's/\r$//' /usr/local/bin/entrypoint-rust.sh && chmod 0755 /usr/local/bin/entrypoint-rust.sh
+
+# Every library resolves, and libgdal loads GEOS 3.11.4 from /opt/geos/lib (not noble's 3.12.1).
+RUN set -e; \
+    deps="$(ldd /usr/local/bin/nbstool-be)"; \
+    echo "$deps" | grep -E 'gdal|proj|geos'; \
+    ! echo "$deps" | grep -q 'not found' || { echo 'missing library'; exit 1; }; \
+    echo "$deps" | grep -q 'libgeos_c\.so\.1 => /opt/geos/lib/' || { echo 'libgeos_c is not the 3.11.4 build'; exit 1; }; \
+    echo "$deps" | grep -q 'libgeos\.so\.3\.11\.4 => /opt/geos/lib/' || { echo 'GEOS 3.11.4 not loaded'; exit 1; }; \
+    ! echo "$deps" | grep -q 'libgeos\.so\.3\.12' || { echo 'GEOS 3.12 still loaded'; exit 1; }; \
+    ! ldd -r /usr/local/bin/nbstool-be 2>&1 | grep 'undefined symbol' | grep -i geos || { echo 'GEOS symbol missing'; exit 1; }; \
+    dpkg-query -W -f '${Version}\n' libgdal34t64 | grep -q '^3\.8\.4' || { echo 'runtime GDAL is not 3.8.4'; exit 1; }; \
+    dpkg-query -W libgdal34t64 libproj25; \
+    ls /opt/geos/lib
+
+ENTRYPOINT ["/usr/local/bin/entrypoint-rust.sh"]

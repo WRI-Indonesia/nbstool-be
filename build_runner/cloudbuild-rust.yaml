@@ -1,0 +1,256 @@
+# build_runner/cloudbuild-rust.yaml
+#
+# Production deploy of the RUST server, triggered by pushes to the `production` branch (GitHub
+# trigger, config file mode). Modelled on cloudbuild-legacy.yaml (the Python pipeline, unchanged).
+# Runbook: build_runner/RUST-DEPLOY.md.
+#
+# Flow: build image -> smoke-test it inside the build (no database, no secrets) -> push ->
+# create a new instance template -> MIG rolling update (replacement-method substitute) -> wait
+# until the group reaches the new template and is stable. This RECREATES the group's VMs. The
+# group is kept for trying the Rust server out and is normally empty (size 0): then the update
+# only sets the template, and the log ends with the command that starts one VM.
+#
+# Differences from cloudbuild-legacy.yaml, on purpose:
+#   - own image name (production-nbs-service-rust), so the Python images and templates stay
+#     available for a rollback;
+#   - the smoke step must pass before anything is pushed or deployed;
+#   - the deploy waits for the rollout and fails the build if it does not finish;
+#   - surge-first rollout (--max-surge 1 --max-unavailable 0 --min-ready 180s): an old VM is
+#     removed only after its replacement has been running for 3 minutes;
+#   - container env from an env file, so a secret containing a comma survives;
+#   - no startup script: the Python beta container no longer runs on these VMs;
+#   - the rollback command (with the template the group ran before) is printed at the end;
+#   - bigger build machine: a cold release build of the Rust crates.
+steps:
+- name: gcr.io/cloud-builders/docker
+  id: build
+  args:
+    - build
+    - '-f'
+    - 'build_runner/Dockerfile.rust'
+    - '-t'
+    - 'gcr.io/$PROJECT_ID/production-nbs-service-rust:production'
+    - '-t'
+    - 'gcr.io/$PROJECT_ID/production-nbs-service-rust:production-$SHORT_SHA'
+    - '.'
+
+# Runs the fresh image with no database and no secrets. Checks: libraries, GET / == "ok",
+# an unknown path -> 404, the API spec, a KML upload (runs GDAL/OGR, PROJ and GEOS in the
+# server process; it ends in a database error, which is expected here), and that the process
+# is still alive afterwards.
+- name: gcr.io/cloud-builders/docker
+  id: smoke
+  entrypoint: bash
+  args:
+    - '-c'
+    - |
+      set -euo pipefail
+      IMAGE="gcr.io/$PROJECT_ID/production-nbs-service-rust:production-$SHORT_SHA"
+      C=nbs-smoke
+      URL="http://$$C:8080"
+      cleanup() { echo "== container log"; docker logs "$$C" 2>&1 | tail -n 50 || true; docker rm -f "$$C" > /dev/null 2>&1 || true; }
+      trap cleanup EXIT
+      fail() { echo "SMOKE FAILED: $$*"; exit 1; }
+      command -v curl > /dev/null || { apt-get update -qq && apt-get install -y -qq curl > /dev/null; }
+
+      echo "== libraries"
+      docker run --rm --entrypoint sh "$$IMAGE" -c '
+        ldd /usr/local/bin/nbstool-be | grep -E "gdal|proj|geos";
+        ! ldd /usr/local/bin/nbstool-be | grep -q "not found" || { echo "missing library"; exit 1; };
+        dpkg-query -W libgdal34t64 libproj25; ls /opt/geos/lib;
+        ls -l /app/assets;
+        ! command -v python3 || { echo "python3 in the image"; exit 1; }' || fail "image check"
+
+      # Unreachable databases: settings load lazily, so only requests that need them fail.
+      # DevelopmentConfig only un-redacts error messages, so the upload check can read them.
+      docker run -d --name "$$C" --network cloudbuild -e PORT=8080 \
+        -e CONFIGURATION_SETUP=config.DevelopmentConfig \
+        -e DB_SQLALCHEMY_URI=postgresql://smoke@127.0.0.1:9/smoke \
+        -e GIS_DB_SQLALCHEMY_URI=postgresql://smoke@127.0.0.1:9/smoke \
+        "$$IMAGE"
+
+      for i in $$(seq 60); do
+        curl -fsS --max-time 2 "$$URL/" > /dev/null 2>&1 && break
+        [ "$$(docker inspect -f '{{.State.Running}}' "$$C")" = true ] || fail "container exited at start"
+        sleep 1
+      done
+
+      # code PATH [curl args...]: prints the status code, body in /workspace/smoke.body
+      code() { local p="$$1"; shift; curl -sS -o /workspace/smoke.body -w '%{http_code}' --max-time 120 "$$@" "$$URL$$p" || true; }
+
+      [ "$$(code /)" = 200 ] || fail "GET / status"
+      [ "$$(cat /workspace/smoke.body)" = ok ] || fail "GET / body"
+      [ "$$(code /nope)" = 404 ] || fail "GET /nope is not 404"
+      [ "$$(code /api/v1/docs/specs)" = 200 ] || fail "GET /api/v1/docs/specs status"
+      [ -s /workspace/smoke.body ] || fail "empty API spec"
+
+      cat > /workspace/smoke.kml <<'EOF'
+      <?xml version="1.0" encoding="UTF-8"?>
+      <kml xmlns="http://www.opengis.net/kml/2.2"><Document><Placemark><name>smoke</name>
+      <Polygon><outerBoundaryIs><LinearRing><coordinates>
+      101.70,3.10 101.72,3.10 101.72,3.12 101.70,3.12 101.70,3.10
+      </coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark></Document></kml>
+      EOF
+      S=$$(code /geos/map/upload -F 'file=@/workspace/smoke.kml;filename=smoke.kml')
+      echo "upload (GDAL, then the unreachable GIS database): HTTP $$S $$(head -c 300 /workspace/smoke.body)"
+      # A database error proves GDAL/GEOS parsed the KML (a GDAL failure answers 400, or 500 with its own message).
+      [ "$$S" = 500 ] && grep -qiE 'pool timed out|connection refused' /workspace/smoke.body \
+        || fail "upload did not get past GDAL to the database"
+
+      [ "$$(docker inspect -f '{{.State.Running}}' "$$C")" = true ] || fail "server died during the requests"
+      echo "SMOKE OK"
+
+- name: gcr.io/cloud-builders/docker
+  id: push
+  args:
+    - push
+    - '--all-tags'
+    - 'gcr.io/$PROJECT_ID/production-nbs-service-rust'
+
+- name: gcr.io/google.com/cloudsdktool/cloud-sdk
+  id: deploy
+  entrypoint: bash
+  secretEnv:
+    - 'PRODUCTION_SECRET_KEY'
+    - 'PRODUCTION_CONFIGURATION_SETUP'
+    - 'PRODUCTION_DB_SQLALCHEMY_URI'
+    - 'PRODUCTION_GIS_DB_SQLALCHEMY_URI'
+    - 'PRODUCTION_MAIL_BREVO_API_KEY'
+    - 'PRODUCTION_MAIL_SMTP_HOST'
+    - 'PRODUCTION_MAIL_SMTP_PORT'
+    - 'PRODUCTION_MAIL_SMTP_USER'
+    - 'PRODUCTION_MAIL_SMTP_PASSWORD'
+    - 'PRODUCTION_MAIL_SMTP_FROM_NAME'
+    - 'PRODUCTION_JOBS_TOKEN'
+    - 'PRODUCTION_GCS_BUCKET_NAME'
+  args:
+    - '-c'
+    - |
+      set -euo pipefail
+
+      # 23 + 36 characters: instance template names are limited to 63.
+      TEMPLATE="production-be-nbs-rust-$BUILD_ID"
+      IMAGE="gcr.io/$PROJECT_ID/production-nbs-service-rust:production-$SHORT_SHA"
+
+      PREV=$$(gcloud compute instance-groups managed describe ${_MIG_NAME} --zone ${_ZONE} \
+        --format='value(versions[0].instanceTemplate.basename())')
+      # A group created without --version keeps its template only in the top-level field.
+      [ -n "$$PREV" ] || PREV=$$(gcloud compute instance-groups managed describe ${_MIG_NAME} --zone ${_ZONE} \
+        --format='value(instanceTemplate.basename())')
+      SIZE=$$(gcloud compute instance-groups managed describe ${_MIG_NAME} --zone ${_ZONE} \
+        --format='value(targetSize)')
+      [ -n "$$SIZE" ] || { echo "ERROR: cannot read the size of ${_MIG_NAME}"; exit 1; }
+      ROLLBACK="gcloud compute instance-groups managed rolling-action start-update ${_MIG_NAME} --zone ${_ZONE} --version template=$$PREV --replacement-method substitute --max-surge 1 --max-unavailable 0 --min-ready 180s"
+      echo "current template: $${PREV:-none}, target size: $$SIZE"
+
+      # Env file, not --container-env: that flag splits on commas inside secret values.
+      cat > /workspace/prod.env <<EOF
+      PORT=${_PORT}
+      SECRET_KEY=$$PRODUCTION_SECRET_KEY
+      CONFIGURATION_SETUP=$$PRODUCTION_CONFIGURATION_SETUP
+      DB_SQLALCHEMY_URI=$$PRODUCTION_DB_SQLALCHEMY_URI
+      GIS_DB_SQLALCHEMY_URI=$$PRODUCTION_GIS_DB_SQLALCHEMY_URI
+      MAIL_BREVO_API_KEY=$$PRODUCTION_MAIL_BREVO_API_KEY
+      MAIL_SMTP_HOST=$$PRODUCTION_MAIL_SMTP_HOST
+      MAIL_SMTP_PORT=$$PRODUCTION_MAIL_SMTP_PORT
+      MAIL_SMTP_USER=$$PRODUCTION_MAIL_SMTP_USER
+      MAIL_SMTP_PASSWORD=$$PRODUCTION_MAIL_SMTP_PASSWORD
+      MAIL_SMTP_FROM_NAME=$$PRODUCTION_MAIL_SMTP_FROM_NAME
+      JOBS_TOKEN=$$PRODUCTION_JOBS_TOKEN
+      GCS_BUCKET_NAME=$$PRODUCTION_GCS_BUCKET_NAME
+      EOF
+
+      gcloud compute instance-templates create-with-container "$$TEMPLATE" \
+        --container-image "$$IMAGE" \
+        --region asia-southeast1 \
+        --machine-type ${_MACHINE_TYPE} \
+        --boot-disk-type pd-balanced --boot-disk-size 60GB \
+        --tags http-server,https-server,lb-health-check \
+        --shielded-integrity-monitoring --shielded-vtpm \
+        --scopes default,storage-full,cloud-platform,https://www.googleapis.com/auth/drive \
+        --service-account ${_VM_SERVICE_ACCOUNT} \
+        --container-env-file /workspace/prod.env
+      rm -f /workspace/prod.env
+
+      notice() {
+        echo
+        case "$$PREV" in
+          production-be-nbs-rust-*)
+            echo "ROLLBACK to the template before this build ($$PREV):"; echo "  $$ROLLBACK" ;;
+          '')
+            echo "No template was recorded before this build: there is nothing to roll back to." ;;
+          *)
+            echo "The template before this build ($$PREV) is not a Rust one: rolling back to it would"
+            echo "start the Python server and its beta startup script. To stop, set the size to 0 instead." ;;
+        esac
+        echo "Start one VM:   gcloud compute instance-groups managed resize ${_MIG_NAME} --size 1 --zone ${_ZONE}"
+        echo "Stop all VMs:   gcloud compute instance-groups managed resize ${_MIG_NAME} --size 0 --zone ${_ZONE}"
+      }
+      trap notice EXIT
+      gcloud compute instance-groups managed rolling-action start-update ${_MIG_NAME} \
+        --replacement-method substitute \
+        --version "template=$$TEMPLATE" \
+        --zone ${_ZONE} \
+        --max-surge 1 --max-unavailable 0 --min-ready 180s
+
+      # Empty group: the update only set the template; there is nothing to wait for.
+      if [ "$$SIZE" = 0 ]; then
+        echo "deployed $$IMAGE as $$TEMPLATE"
+        echo "NOTICE: ${_MIG_NAME} has 0 VMs, so nothing runs the new template yet (waits skipped)."
+        echo "Start one VM with the resize --size 1 command below, and set it back to --size 0 when done."
+        exit 0
+      fi
+
+      # A rollout that does not finish fails the build (the trap still prints the rollback).
+      # Without autohealing on the group these waits only prove the VMs were replaced and are
+      # RUNNING, not that the app answers: check the site after every deploy.
+      gcloud compute instance-groups managed wait-until ${_MIG_NAME} --zone ${_ZONE} \
+        --version-target-reached --timeout ${_ROLLOUT_TIMEOUT}
+      gcloud compute instance-groups managed wait-until ${_MIG_NAME} --zone ${_ZONE} \
+        --stable --timeout ${_ROLLOUT_TIMEOUT}
+      gcloud compute instance-groups managed list-instances ${_MIG_NAME} --zone ${_ZONE}
+      echo "deployed $$IMAGE as $$TEMPLATE"
+
+availableSecrets:
+  secretManager:
+  - versionName: projects/$PROJECT_NUMBER/secrets/PRODUCTION_SECRET_KEY/versions/latest
+    env: PRODUCTION_SECRET_KEY
+  - versionName: projects/$PROJECT_NUMBER/secrets/PRODUCTION_CONFIGURATION_SETUP/versions/latest
+    env: PRODUCTION_CONFIGURATION_SETUP
+  - versionName: projects/$PROJECT_NUMBER/secrets/PRODUCTION_DB_SQLALCHEMY_URI/versions/latest
+    env: PRODUCTION_DB_SQLALCHEMY_URI
+  - versionName: projects/$PROJECT_NUMBER/secrets/PRODUCTION_GIS_DB_SQLALCHEMY_URI/versions/latest
+    env: PRODUCTION_GIS_DB_SQLALCHEMY_URI
+  - versionName: projects/$PROJECT_NUMBER/secrets/PRODUCTION_MAIL_BREVO_API_KEY/versions/latest
+    env: PRODUCTION_MAIL_BREVO_API_KEY
+  - versionName: projects/$PROJECT_NUMBER/secrets/PRODUCTION_MAIL_SMTP_HOST/versions/latest
+    env: PRODUCTION_MAIL_SMTP_HOST
+  - versionName: projects/$PROJECT_NUMBER/secrets/PRODUCTION_MAIL_SMTP_PORT/versions/latest
+    env: PRODUCTION_MAIL_SMTP_PORT
+  - versionName: projects/$PROJECT_NUMBER/secrets/PRODUCTION_MAIL_SMTP_USER/versions/latest
+    env: PRODUCTION_MAIL_SMTP_USER
+  - versionName: projects/$PROJECT_NUMBER/secrets/PRODUCTION_MAIL_SMTP_PASSWORD/versions/latest
+    env: PRODUCTION_MAIL_SMTP_PASSWORD
+  - versionName: projects/$PROJECT_NUMBER/secrets/PRODUCTION_MAIL_SMTP_FROM_NAME/versions/latest
+    env: PRODUCTION_MAIL_SMTP_FROM_NAME
+  - versionName: projects/$PROJECT_NUMBER/secrets/PRODUCTION_JOBS_TOKEN/versions/latest
+    env: PRODUCTION_JOBS_TOKEN
+  - versionName: projects/$PROJECT_NUMBER/secrets/PRODUCTION_GCS_BUCKET_NAME/versions/latest
+    env: PRODUCTION_GCS_BUCKET_NAME
+
+substitutions:
+  _MIG_NAME: production-be-nbs-service
+  _ZONE: asia-southeast1-b
+  _MACHINE_TYPE: c2d-highcpu-2
+  _PORT: '80'
+  _VM_SERVICE_ACCOUNT: 42440379229-compute@developer.gserviceaccount.com
+  _ROLLOUT_TIMEOUT: '1500'
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+  # 8 vCPU / 8 GB: the release build took 6 min on 2 vCPU and under 2 min on 12 CPUs.
+  machineType: E2_HIGHCPU_8
+
+# build + smoke + push (~15 min) + two rollout waits of up to 25 min each, with headroom, so
+# the build timeout never kills the wait before it prints the rollback line.
+timeout: 5400s

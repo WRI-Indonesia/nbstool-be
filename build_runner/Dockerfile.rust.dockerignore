@@ -1,0 +1,24 @@
+# Read by BuildKit for build_runner/Dockerfile.rust only (the classic builder uses the root
+# .dockerignore). A Cloud Build clone has none of these; they matter for working-copy builds.
+.git
+.env
+.env.*
+venv
+**/__pycache__
+**/*.pyc
+generated-file
+generated-geopdf
+Uploaded-File
+temp_file
+rust/*/target
+rust/*/target-*
+rust/home
+rust/app-cases
+rust/scratch-db
+rust/gdal-sdk
+rust/research
+rust/bench
+rust/deploy
+rust/_pre-lift-backup
+rust/*/proof
+rust/*/tests

@@ -8,6 +8,7 @@ generated-geopdf/
 .claude/
 loadtest/aoi_pool.json
 rsrc/
+build_runner/RUST-DEPLOY.md
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
