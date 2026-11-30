@@ -16,9 +16,22 @@ use crate::geo_write::{
 };
 use crate::logging::{self, LogEntry};
 
-/// `_SITECHAR_SLOTS`: staging runs five gunicorn processes with 2 slots each; this one process
-/// holds their sum. A fair semaphore with `acquire_many` is the FIFO lock + slots of the original.
-static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(10);
+/// `_SITECHAR_SLOTS = BoundedSemaphore(2)`: the budget is memory, sized for one gunicorn process
+/// on a 4 GB VM, which is what a production container is. `ANALYSIS_SLOTS` raises it on a bigger
+/// box (staging ran five such processes: 10). A fair semaphore with `acquire_many` is the FIFO
+/// lock + slots of the original.
+static SLOTS: std::sync::LazyLock<tokio::sync::Semaphore> = std::sync::LazyLock::new(|| {
+    tokio::sync::Semaphore::new(slots_from(std::env::var("ANALYSIS_SLOTS").ok().as_deref()))
+});
+
+/// The slot count for `ANALYSIS_SLOTS`: 2 when unset or unreadable, never below 2 because the
+/// union analysis takes two at once and would otherwise wait forever.
+fn slots_from(value: Option<&str>) -> usize {
+    value
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(2)
+        .max(2)
+}
 const HEARTBEAT: &str = " ";
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(30);
 
@@ -1338,5 +1351,18 @@ mod tests {
             "dictionary update sequence element #0 has length 21; 2 is required"
         );
         assert_eq!(merge(Some(&json!([])), &Map::new()).unwrap(), Map::new());
+    }
+}
+
+#[cfg(test)]
+mod slot_tests {
+    #[test]
+    fn slots_default_to_two_and_never_go_below() {
+        assert_eq!(super::slots_from(None), 2);
+        assert_eq!(super::slots_from(Some("10")), 10);
+        assert_eq!(super::slots_from(Some(" 4 ")), 4);
+        assert_eq!(super::slots_from(Some("1")), 2);
+        assert_eq!(super::slots_from(Some("0")), 2);
+        assert_eq!(super::slots_from(Some("many")), 2);
     }
 }

@@ -243,8 +243,11 @@ fn site_characterisation_tags(si: &Value, pathway: &Value) -> R<Tags> {
     );
     tags.set(
         "Site Characterisation: Villages, Sub-District, District, Province",
-        location,
+        location.clone(),
     );
+    // The 2026-11-30 cover page drops the category from these two.
+    tags.set("Villages, Sub-District, District, Province", location);
+    tags.set("Country", s("country")?);
     tags.set(
         "Site Characterisation: Administrative Location",
         join(&[s("district")?, s("province")?, s("country")?], ", "),
@@ -256,6 +259,17 @@ fn site_characterisation_tags(si: &Value, pathway: &Value) -> R<Tags> {
     tags.set(
         "Site Characterisation: Total Project Area in Hectares",
         ha(&project_area),
+    );
+    tags.set(
+        "Site Characterisation: Total Project Area (ha)",
+        ha(&project_area),
+    );
+    tags.set(
+        "Site Characterisation: total project area",
+        match ha(&project_area) {
+            Value::String(a) => json!(format!("{a} ha")),
+            _ => Value::Null,
+        },
     );
 
     let ecosystems = py_iter(&get_or(si, "ecosystems", json!([]))?)?;
@@ -294,7 +308,22 @@ fn site_characterisation_tags(si: &Value, pathway: &Value) -> R<Tags> {
     );
     tags.set(
         "Site Characterisation: dominant ecosystem type",
-        dominant_name,
+        dominant_name.clone(),
+    );
+    tags.set("Site Characterisation: ecosystem type", dominant_name);
+    let natural_ha = py_sum(
+        candidates
+            .iter()
+            .map(|e| Ok(or(&get(e, "area")?, json!(0))))
+            .collect::<R<Vec<_>>>()?,
+    )?;
+    tags.set(
+        "Nature: area of natural habitat ha",
+        if truthy(&natural_ha) {
+            ha(&natural_ha)
+        } else {
+            Value::Null
+        },
     );
 
     tags.set(
@@ -359,6 +388,13 @@ fn site_characterisation_tags(si: &Value, pathway: &Value) -> R<Tags> {
         None => Value::Null,
     };
     tags.set("Site Characterisation: Land cover class", first);
+    let top3 = tags.get("Site Characterisation: top 3 land cover class");
+    tags.set(
+        "Site Characterisation: top 3 land cover categories",
+        top3.clone(),
+    );
+    // the draft's own typo, in the Summary
+    tags.set("Site Characterisation: top 3 land cover classbasel", top3);
     for (position, ordinal) in ["1st", "2nd", "3rd"].into_iter().enumerate() {
         let row = named.get(position).cloned().unwrap_or_else(|| json!({}));
         tags.set(
@@ -423,7 +459,7 @@ fn site_characterisation_tags(si: &Value, pathway: &Value) -> R<Tags> {
             Value::Null
         },
     );
-    let mut risks = Vec::new();
+    let (mut risks, mut pressures) = (Vec::new(), Vec::new());
     for (name, key) in [
         ("Flood", "flood_risk_dict"),
         ("Tropical typhoon", "typhoon_risk_dict"),
@@ -433,7 +469,12 @@ fn site_characterisation_tags(si: &Value, pathway: &Value) -> R<Tags> {
     ] {
         let l = label(&s(key)?);
         if truthy(&l) {
-            risks.push(json!(format!("{name} ({})", py_str(&l))));
+            let text = json!(format!("{name} ({})", py_str(&l)));
+            // Listed as "pressures", so a hazard rated "No risk" is left out of that one.
+            if !py_eq(&l, &json!("No risk")) {
+                pressures.push(text.clone());
+            }
+            risks.push(text);
         }
     }
     let risks = join(&risks, ", ");
@@ -444,6 +485,51 @@ fn site_characterisation_tags(si: &Value, pathway: &Value) -> R<Tags> {
     tags.set(
         "Site Characterisation: Flood / Tropical typhoon / Landslide / Drought / Fire risk",
         risks,
+    );
+    tags.set(
+        "Threat: natural disaster risk (flooding / forest fire / drought / typhoon / landslide \
+         / extreme climate)",
+        join(&pressures, ", "),
+    );
+    // "exposed to [deforestation risk] and [fire risk]": each names the pressure and its level.
+    let at_risk = s("deforestation_risk_share_percentage")?;
+    if is_num(&at_risk).is_some() {
+        // 1.6's figure is a RANK: where the site's forest sits among the country's by risk.
+        tags.set(
+            "Threat: deforestation risk",
+            json!(format!(
+                "deforestation risk (within the top {}% of the country's forest)",
+                py_str(&pct(&at_risk))
+            )),
+        );
+    }
+    let fire = label(&s("fire_risk_dict")?);
+    if truthy(&fire) {
+        tags.set(
+            "Threat: fire risk",
+            json!(format!("fire risk ({})", py_str(&fire))),
+        );
+    }
+    // Tags that stand for a VARIABLE NAME in a list, not a measured value: their own wording.
+    for tag in [
+        "Site Characterisation: forest loss",
+        "Site Characterisation: land-use change",
+        "Site Characterisation: fire occurrence",
+        "Threat: habitat degradation",
+        "Nature: forest cover",
+        "Nature: habitat extent and condition",
+        "Nature: Forest Landscape Integrity Index (FLII)",
+        "Nature: species richness",
+        "Nature: occurrence and abundance of threatened/protected species",
+        "Nature: habitat connectivity",
+        "Nature: ecosystem condition",
+    ] {
+        let wording = tag.split_once(": ").map_or(tag, |(_, w)| w);
+        tags.set(tag, json!(wording));
+    }
+    tags.set(
+        "Site Characterisation: fire occurrence/fire frequency",
+        json!("fire occurrence and frequency"),
     );
 
     tags.set(
@@ -538,13 +624,14 @@ fn threat_tags(threat: &Value) -> R<Tags> {
 
     let key = or(&eco_label, json!(""));
     hashable(&key)?;
-    let (chosen, is_mangrove) = match key.as_str() {
-        Some("Mangrove") => (&mangrove, true),
-        Some("Peatland") => (&peatland, false),
-        _ => (&dryland, false),
+    let (chosen, is_mangrove, is_peatland) = match key.as_str() {
+        Some("Mangrove") => (&mangrove, true, false),
+        Some("Peatland") => (&peatland, false, true),
+        _ => (&dryland, false, false),
     };
     // `or {}` makes a new dict, so `tab is mangrove` fails for an empty mangrove tab
     let tab_is_mangrove = is_mangrove && truthy(chosen);
+    let tab_is_peatland = is_peatland && truthy(chosen);
     let tab = or(chosen, json!({}));
     tags.set(
         "Threat: remaining intact cover (ha)",
@@ -562,6 +649,31 @@ fn threat_tags(threat: &Value) -> R<Tags> {
         "Threat: percentage of disturbed area",
         pct(&get(&tab, "disturbed_percentage")?),
     );
+    let disturbed = ha(&get(&tab, "disturbed_area_ha")?);
+    tags.set(
+        "Threat: X ha",
+        match &disturbed {
+            Value::String(d) => json!(format!("{d} ha")),
+            _ => Value::Null,
+        },
+    );
+    // both from the SAME tab as the ecosystem named (routed by convert.FEASIBILITY_OCCURRENCES)
+    let converted = get(&tab, "converted_loss_ha")?;
+    tags.set(
+        "Threat: X (loss)",
+        ha(&get_or(&tab, "forest_loss_ha", converted)?),
+    );
+    tags.set("Threat: X (disturbed)", disturbed);
+    if tab_is_peatland {
+        let fire = get(&peatland, "fire_risk")?;
+        if !(fire.is_null() || py_eq(&fire, &json!("")) || py_eq(&fire, &json!("-"))) {
+            // One fire rating per document: a peat site quotes the peat tab's.
+            tags.set(
+                "Threat: fire risk",
+                json!(format!("fire risk ({})", py_str(&fire))),
+            );
+        }
+    }
     let mut loss = get(&dryland, "forest_loss_ha")?;
     if loss.is_null() {
         loss = get(&peatland, "converted_loss_ha")?;
@@ -572,34 +684,63 @@ fn threat_tags(threat: &Value) -> R<Tags> {
     );
     tags.set("Site Characterisation: forest loss area", ha(&loss));
 
-    let drivers = or(&get(&tab, "drivers")?, json!({}));
-    let non_natural = or(&get(&drivers, "non_natural")?, json!([]));
+    // The peatland tab carries no driver lists; a peat-dominated site quotes the forest tab's.
+    let mut drivers = get(&tab, "drivers")?;
+    for other in [&dryland, &mangrove] {
+        if !truthy(&drivers) {
+            drivers = get(other, "drivers")?;
+        }
+    }
+    let drivers = or(&drivers, json!({}));
+    // The mangrove tab writes "None detected" into an empty list; that is not a driver.
+    let detected = |key: &str| -> R<Vec<Value>> {
+        Ok(py_iter(&or(&get(&drivers, key)?, json!([])))?
+            .into_iter()
+            .filter(|d| !py_eq(d, &json!("None detected")))
+            .collect())
+    };
+    let non_natural = detected("non_natural")?;
     let pressure = if tab_is_mangrove {
         get(&mangrove, "main_pressure")?
     } else {
-        join(&py_iter(&non_natural)?, ", ")
+        join(&non_natural, ", ")
     };
     tags.set(
         "Threat: Main pressure (Logging / Road access / Agriculture Expansion / Settlement / \
          Mining / Coastal conversion / Drainage / risk)",
         pressure,
     );
-    let n = py_len(&non_natural)?;
+    let natural = detected("natural")?;
+    tags.set("Threat: main threats", join(&non_natural, ", "));
+    tags.set(
+        "Threat: other spatially detected threats",
+        join(&natural, ", "),
+    );
+    for (position, name) in non_natural.iter().chain(&natural).take(3).enumerate() {
+        tags.set(&format!("Threat: threat {}", position + 1), name.clone());
+    }
+    let mut ratings = Vec::new();
+    for key in ["canal_proximity", "drainage_pressure", "fire_risk"] {
+        ratings.push(get(&peatland, key)?);
+    }
+    if ratings.iter().all(|r| truthy(r) && !py_eq(r, &json!("-"))) {
+        tags.set(
+            "Threat: High / Moderate / Low",
+            json!(format!(
+                "{}, {} and {} respectively",
+                py_str(&ratings[0]),
+                py_str(&ratings[1]),
+                py_str(&ratings[2])
+            )),
+        );
+    }
     tags.set(
         "Threat: driver 1",
-        if n > 0 {
-            py_index(&non_natural, 0)?
-        } else {
-            Value::Null
-        },
+        non_natural.first().cloned().unwrap_or(Value::Null),
     );
     tags.set(
         "Threat: driver 2",
-        if n > 1 {
-            py_index(&non_natural, 1)?
-        } else {
-            Value::Null
-        },
+        non_natural.get(1).cloned().unwrap_or(Value::Null),
     );
     tags.set(
         "Threat: natural drivers (flooding / forest fire / drought / typhoon / landslide / \
@@ -611,6 +752,9 @@ fn threat_tags(threat: &Value) -> R<Tags> {
     let degradation = get_or(threat, "land degradation", json!({}))?;
     let degraded = get(&degradation, "degraded_ha")?;
     tags.set("Threat: degraded area (ha)", ha(&degraded));
+    // The annex copy of the same sentence pairs this name with "percentage of degraded land".
+    tags.set("Threat: hectare of total disturbed area", ha(&degraded));
+    tags.set("Threat:degraded area (ha)", ha(&degraded)); // the draft's spacing
     tags.set(
         "Threat: remaining stable",
         ha(&get(&degradation, "stable_ha")?),
@@ -729,7 +873,7 @@ fn nature_tags(nature: &Value) -> R<Tags> {
     );
     tags.set(
         "Nature: forest integrity class (high / medium / low / no forest)",
-        integrity,
+        integrity.clone(),
     );
 
     tags.set(
@@ -814,13 +958,72 @@ fn nature_tags(nature: &Value) -> R<Tags> {
             .map(|code| get_or(&summary, code, json!(0)))
             .collect::<R<Vec<_>>>()?,
     )?;
+    let counted = |v: Value| if truthy(&summary) { v } else { Value::Null };
     tags.set(
         "Nature: number of endangered species",
-        if truthy(&summary) {
-            endangered
-        } else {
+        counted(endangered.clone()),
+    );
+    tags.set(
+        "Nature: number of threatened species",
+        counted(endangered.clone()),
+    );
+    let total_species = n("total_wildlife_species")?;
+    tags.set("Nature: number of species", total_species.clone());
+    let over_90 = or(&n("over_90_species")?, json!({}));
+    for code in ["CR", "EN", "VU"] {
+        tags.set(
+            &format!("Nature: number of {code} species"),
+            counted(get_or(&summary, code, json!(0))?),
+        );
+        tags.set(
+            &format!("Nature: number of {code} species (>90% habitat)"),
+            get(&over_90, &code.to_lowercase())?,
+        );
+    }
+    if truthy(&summary) && !total_species.is_null() {
+        tags.set(
+            "Nature: species richness / threatened species",
+            json!(format!(
+                "{} wildlife species, {} of them threatened",
+                py_str(&total_species),
+                py_str(&endangered)
+            )),
+        );
+    }
+    if truthy(&integrity) {
+        tags.set(
+            "Nature: forest integrity condition",
+            json!(format!(
+                "{} forest integrity",
+                py_str(&integrity).to_lowercase()
+            )),
+        );
+    }
+    // Charismatic species: the recorded (GBIF) key species, called keystone in earlier drafts.
+    tags.set(
+        "Nature: number of charismatic species (GBIF)",
+        if key_species.is_empty() {
             Value::Null
+        } else {
+            json!(key_species.len())
         },
+    );
+    tags.set("Nature: charismatic species", join(&key_species, ", "));
+    tags.set(
+        "Nature: key species/habitat types",
+        join(&key_species, ", "),
+    );
+    tags.set(
+        "Nature: charismatic species names (comma-separated, with \"and\" before the final species)",
+        tags.get(names_tag),
+    );
+    tags.set(
+        "Nature: plant species occurrence count (GBIF, 2000\u{2013}2025)",
+        n("plant_number_of_species")?,
+    );
+    tags.set(
+        "Nature: plant species occurence",
+        n("plant_number_of_species")?,
     );
 
     let mut kba_names = Vec::new();
@@ -853,23 +1056,46 @@ fn nature_tags(nature: &Value) -> R<Tags> {
         "Nature: in percent of total AOI area",
         pct(&n("overlapping_key_biodiversity_area_percentage")?),
     );
+    tags.set(
+        "Nature: overlap percentage",
+        pct(&n("overlapping_key_biodiversity_area_percentage")?),
+    );
+    tags.set(
+        "Nature: Key Biodiversity Area (KBA)/Protected Area/HCV area",
+        join(&kba_names, ", "),
+    );
 
-    let mut endangered_names = Vec::new();
+    // `iucn_status` holds the code. Most threatened first (a stable sort), five at most.
+    let mut threatened = Vec::new();
     for s in py_iter(&get_or(nature, "species_list", json!([]))?)?
         .iter()
         .filter(|s| s.is_object())
     {
-        if matches!(
-            get(s, "redlist_category")?.as_str(),
-            Some("CR" | "EN" | "VU")
-        ) {
-            endangered_names.push(get(s, "scientific_name")?);
+        let rank = ["CR", "EN", "VU"]
+            .iter()
+            .position(|c| get(s, "iucn_status").is_ok_and(|v| v == *c));
+        if let Some(rank) = rank {
+            threatened.push((rank, get(s, "scientific_name")?));
         }
     }
+    threatened.sort_by_key(|(rank, _)| *rank);
+    let endangered_names: Vec<Value> = threatened
+        .into_iter()
+        .take(5)
+        .map(|(_, name)| name)
+        .collect();
+    let endangered_names = join(&endangered_names, ", ");
     tags.set(
         "Nature: name of endangered species",
-        join(&endangered_names, ", "),
+        endangered_names.clone(),
     );
+    // "biodiversity values, including [...], may become increasingly vulnerable"
+    for tag in [
+        "Nature: threatened species / important habitats",
+        "Nature: species names",
+    ] {
+        tags.set(tag, or(&endangered_names, join(&key_species, ", ")));
+    }
 
     tags.set(
         "Nature: keystone species names",
@@ -1198,14 +1424,26 @@ fn form_tags(form: &Value) -> R<Tags> {
         }
     }
 
+    // The 2026-11-30 draft's wording for the same form answers.
+    for (key, tag) in [
+        ("seHouseholds", "People: Number of Households"),
+        ("seIncome", "People: Average Household Income"),
+        ("seExpenditure", "People: Average Household Expenditure"),
+    ] {
+        let value = get(form, key)?;
+        if !empty_like(&value) && !value.is_array() && !value.is_object() {
+            tags.set(tag, value);
+        }
+    }
+
     let matrix = get(form, "seMatrix")?;
     if truthy(&matrix) {
         let total = sum_numeric_leaves(&matrix);
         if total != 0.0 {
-            tags.set(
-                "People: Total Population in The Project Area",
-                json!(fmt_f(total, 0, true)),
-            );
+            let total = fmt_f(total, 0, true);
+            tags.set("People: Total Population in The Project Area", json!(total));
+            tags.set("People: Total Number of Population", json!(total));
+            tags.set("People: number of people", json!(format!("{total} people")));
         }
     }
 
@@ -1246,6 +1484,31 @@ fn form_tags(form: &Value) -> R<Tags> {
         );
     }
     tags.set("People: Age Group Within Project Area", age_structure(&age));
+    let total_of =
+        |totals: &Totals, key: &str| totals.iter().find(|(k, _)| k == key).map(|(_, v)| *v);
+    for (sex, title, plural) in [("male", "Male", "men"), ("female", "Female", "women")] {
+        if let Some(v) = total_of(&gender, sex) {
+            let text = json!(fmt_f(v, 0, true));
+            tags.set(&format!("People: {title} Population"), text.clone());
+            tags.set(&format!("People: number of {plural}"), text);
+        }
+    }
+    // Only the form's first age band lines up with the draft's four groups.
+    if let Some(children) = total_of(&age, AGE_BANDS[0]).filter(|_| population != 0.0) {
+        tags.set(
+            "People: Children Percentage",
+            json!(fmt_f(children / population * 100.0, 2, false)),
+        );
+    }
+    if let Some(disabled) = num(&get(form, "seDisabilities")?)
+        && population != 0.0
+        && disabled <= population
+    {
+        tags.set(
+            "People: Percentage of Persons with Disabilities",
+            json!(fmt_f(disabled / population * 100.0, 2, false)),
+        );
+    }
 
     if let Value::Array(iplc) = get(form, "seIplc")? {
         let mut names = Vec::new();
@@ -1257,8 +1520,30 @@ fn form_tags(form: &Value) -> R<Tags> {
             });
         }
         let names = join(&names, ", ");
-        for tag in IPLC_TAGS {
+        for tag in IPLC_TAGS
+            .into_iter()
+            .chain(["People: Name of IP&LC or Ethnic Group"])
+        {
             tags.set(tag, names.clone());
+        }
+        // "majority": the group with the most individuals, the first one when none is counted.
+        let mut majority: Option<(f64, Value)> = None;
+        for g in &iplc {
+            let name = if g.is_object() {
+                get(g, "name")?
+            } else {
+                continue;
+            };
+            if !truthy(&name) {
+                continue;
+            }
+            let n = num_or0(&get(g, "individuals")?);
+            if majority.as_ref().is_none_or(|(best, _)| n > *best) {
+                majority = Some((n, name));
+            }
+        }
+        if let Some((_, name)) = majority {
+            tags.set("People: ethnic group majority name", name);
         }
     }
 
@@ -1298,24 +1583,64 @@ fn form_tags(form: &Value) -> R<Tags> {
         );
     }
     let hh = get(form, "seHhLivelihood")?;
-    let hh = hh.is_object().then(|| {
+    let hh: Option<Vec<(String, Value)>> = hh.is_object().then(|| {
         items(&hh)
             .into_iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect()
     });
+    let mut dominant = None;
+    if let Some(hh) = &hh
+        && hh.iter().any(|(_, v)| num(v).is_some_and(|f| f != 0.0))
+    {
+        // max(): the first of the largest
+        let mut top: Option<(f64, &String)> = None;
+        for (k, v) in hh {
+            let n = num_or0(v);
+            if top.is_none_or(|(best, _)| n > best) {
+                top = Some((n, k));
+            }
+        }
+        dominant = top.map(|(_, slug)| json!(livelihood_label(slug)));
+    }
     tags.set("People: Household based on livelihood", counts_by_label(hh));
+    if let Some(dominant) = dominant {
+        tags.set("People: Dominant Livelihood", dominant);
+    }
 
+    // Shares of the households answer. The poverty / undernourished ones have no old tag.
     let households = num(&get(form, "seHouseholds")?);
-    for (key, tag) in [
-        ("seElectricity", "People: electricity%"),
-        ("seWash", "People: WASH%"),
+    for (key, tag, alias) in [
+        (
+            "seElectricity",
+            Some("People: electricity%"),
+            "People: Percentage of Households with Electricity Access",
+        ),
+        (
+            "seWash",
+            Some("People: WASH%"),
+            "People: Percentage of Households with WASH Access",
+        ),
+        (
+            "sePoverty",
+            None,
+            "People: Percentage of Population in Poverty",
+        ),
+        (
+            "seUndernourished",
+            None,
+            "People: Percentage of Undernourished Population",
+        ),
     ] {
         let count = num(&get(form, key)?);
         if let (Some(h), Some(c)) = (households.filter(|h| *h != 0.0), count)
             && c <= h
         {
-            tags.set(tag, json!(fmt_f(c / h * 100.0, 2, false)));
+            let share = json!(fmt_f(c / h * 100.0, 2, false));
+            tags.set(alias, share.clone());
+            if let Some(tag) = tag {
+                tags.set(tag, share);
+            }
         }
     }
     tags.0.retain(|(_, v)| !v.is_null());
@@ -1368,6 +1693,10 @@ fn people_tags(people: &Value) -> R<Tags> {
         "People: Social Vulnerability",
         get(&demo, "social_vulnerability_level_id")?,
     );
+    for kind in ["Physical", "Environmental", "Economic", "Social"] {
+        let level = tags.get(&format!("People: {kind} Vulnerability"));
+        tags.set(&format!("People: {kind} Vulnerability Class"), level);
+    }
     let male = get(&demo, "male_population_percentage")?;
     let female = get(&demo, "female_population_percentage")?;
     if !male.is_null() && !female.is_null() {
@@ -1504,6 +1833,11 @@ pub fn build_context(
     tags.update(climate_tags(&climate)?);
     tags.update(threat_tags(&threat)?);
     tags.update(pathway_tags(&pathway, &threat)?);
+    // the same 1.5 record as the rate and the period beside it, when the site has one
+    let loss_area = get(&si, "historical_deforestation_total_area")?;
+    if is_num(&loss_area).is_some() {
+        tags.set("Site Characterisation: forest loss area", ha(&loss_area));
+    }
     tags.update(nature_tags(&nature)?);
     tags.update(people_tags(&people)?);
     tags.update(form_tags(&form)?);
@@ -1804,6 +2138,10 @@ pub fn build_context(
         "NbS Pathway: List of Wildlife Conservation Activities",
         sentences(&site_names),
     );
+    tags.set(
+        "NbS Pathway: Wildlife Conservation Activities",
+        sentences(&wildlife_names),
+    );
 
     let mut species_rows = Vec::new();
     for s in py_iter(&get_or(&nature, "species_list", json!([]))?)? {
@@ -1812,6 +2150,10 @@ pub fn build_context(
                 "taxon_class": get(&s, "taxon_class")?,
                 "scientific_name": get(&s, "scientific_name")?,
                 "redlist_category": get(&s, "redlist_category")?,
+                "aoh": match pct(&get(&s, "percentage_aoi")?) {
+                    Value::String(p) => json!(format!("{p}%")),
+                    _ => json!(""),
+                },
             }));
         }
     }
@@ -1824,6 +2166,10 @@ pub fn build_context(
         tags.set(
             "NbS Pathway: x NbS Activities",
             json!(format!("{} NbS activities", all_chosen.len())),
+        );
+        tags.set(
+            "Potential Benefit: number of NbS activities",
+            json!(all_chosen.len()),
         );
     }
     let mut chosen_pathways = Vec::new();
@@ -1906,6 +2252,35 @@ pub fn build_context(
     if gross.iter().any(|g| !g.is_null()) {
         let total = py_sum(gross.iter().map(|g| or(g, json!(0.0))))?;
         tags.set("Potential Benefit: gross ERR (tCO₂e)", ha(&total));
+        let mut risk = get(&assumptions, "carbon_risk")?;
+        if !truthy(&risk) {
+            risk = get(&pathway, "carbon_risk")?;
+        }
+        let leakage = get(&or(&risk, json!({})), "leakage_percentage")?;
+        if let Some(l) = is_num(&leakage) {
+            tags.set("NbS Pathway: leakage deduction (%)", json!(fmt_g(l)));
+            // shortcut: an int x int product above 2**53 rounds before the division; tonnes are floats
+            let deduction = is_num(&total).map(|t| json!(t * l / 100.0));
+            tags.set(
+                "Potential Benefit: leakage deduction (tCO₂e)",
+                ha(&deduction.unwrap_or(Value::Null)),
+            );
+        }
+    }
+    for (key, tag) in [
+        (
+            "avoided_emissions",
+            "Potential Benefit: avoided emissions (tCO₂e)",
+        ),
+        (
+            "arr_sequestration",
+            "Potential Benefit: carbon sequestration (tCO₂e)",
+        ),
+    ] {
+        let b = or(&get(&benefit, key)?, json!({}));
+        if truthy(&get(&b, "applicable")?) {
+            tags.set(tag, ha(&get(&b, "total_tco2e")?));
+        }
     }
     let connectivity = or(&get(&benefit, "ecological_connectivity")?, json!({}));
     if truthy(&get(&connectivity, "applicable")?) {
@@ -1920,6 +2295,21 @@ pub fn build_context(
             "Potential Benefit: avoided_loss_ha",
             ha(&get(&habitat_loss, "habitat_loss_avoided_ha")?),
         );
+    }
+
+    // The 2026-11-30 cover page writes these without their "User input: " category.
+    for bare in [
+        "DD-Month-Year",
+        "Name of Organisation/Institution/Entitiy",
+        "Physical Address",
+        "Telephone",
+        "Email",
+        "Website",
+    ] {
+        let value = tags.get(&format!("User input: {bare}"));
+        if !(value.is_null() || value == "") && !tags.0.iter().any(|(k, _)| k == bare) {
+            tags.set(bare, value);
+        }
     }
 
     // lookup = {_norm(k): v for k, v in tags.items() if v is not None}
@@ -1937,14 +2327,52 @@ pub fn build_context(
             ha(v)
         }
     };
+    // ecosystems by area for the converter's occurrence-routed `eco_type1..3`
+    let mut by_area = Vec::new();
+    for e in py_iter(&get_or(&si, "ecosystems", json!([]))?)? {
+        if e.is_object() && !py_eq(&get(&e, "name")?, &json!("Other/Unclassified")) {
+            let area = or(&get(&e, "area")?, json!(0));
+            if py_gt(&area, &json!(0))? {
+                by_area.push((py_neg(&area)?, get(&e, "name")?));
+            }
+        }
+    }
+    // sorted() is stable, and so is sort_by; keys are numbers
+    by_area.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let lookup_or = |key: &str| {
+        let v = lookup.get(key);
+        if v.is_null() { json!("[Threat: X]") } else { v }
+    };
+    let threat_loss = lookup_or("Threat: X (loss)");
+    let threat_disturbed = lookup_or("Threat: X (disturbed)");
+
     let mut out = Map::new();
     out.insert("tags".into(), Value::Object(lookup.0.into_iter().collect()));
     out.insert("land_cover_rest".into(), Value::Array(land_cover_rest));
     out.insert("species_rows".into(), Value::Array(species_rows));
+    let key_species = truthy(&get(&nature, "key_species")?);
+    out.insert("keystone_present".into(), json!(key_species));
+    out.insert("charismatic_present".into(), json!(key_species));
     out.insert(
-        "keystone_present".into(),
-        json!(truthy(&get(&nature, "key_species")?)),
+        "over_90_present".into(),
+        json!(truthy(&get(
+            &or(&get(&nature, "over_90_species")?, json!({})),
+            "count"
+        )?)),
     );
+    out.insert(
+        "carbon_project".into(),
+        json!(truthy(&get(&assumptions, "carbon_project")?)),
+    );
+    for i in 0..3 {
+        let name = by_area.get(i).map_or(Value::Null, |(_, n)| n.clone());
+        out.insert(
+            format!("eco_type{}", i + 1),
+            or(&name, json!("[Site Characterisation: ecosystem type]")),
+        );
+    }
+    out.insert("threat_loss_ha".into(), threat_loss);
+    out.insert("threat_disturbed_ha".into(), threat_disturbed);
     for (i, eco) in ecos.into_iter().enumerate() {
         out.insert(format!("eco{i}"), eco);
     }
@@ -2181,31 +2609,30 @@ fn py_contains(container: &Value, item: &Value) -> R<bool> {
     }
 }
 
-/// `len(v)`
-fn py_len(v: &Value) -> R<usize> {
-    match v {
-        Value::Array(list) => Ok(list.len()),
-        Value::String(s) => Ok(s.chars().count()),
-        Value::Object(map) => Ok(map.len()),
-        other => Err(format!("object of type '{}' has no len()", py_type(other))),
+/// `format(f, "g")`: 6 significant digits, trailing zeros dropped, exponent outside 1e-4..1e6.
+fn fmt_g(f: f64) -> String {
+    if !f.is_finite() {
+        return fmt_f(f, 0, false);
     }
-}
-
-/// `v[i]`
-fn py_index(v: &Value, i: usize) -> R<Value> {
-    match v {
-        Value::Array(list) => list
-            .get(i)
-            .cloned()
-            .ok_or_else(|| "list index out of range".into()),
-        Value::String(s) => s
-            .chars()
-            .nth(i)
-            .map(|c| json!(c.to_string()))
-            .ok_or_else(|| "string index out of range".into()),
-        // JSON keys are strings: an int key is never there (KeyError)
-        Value::Object(_) => Err(i.to_string()),
-        other => Err(format!("'{}' object is not subscriptable", py_type(other))),
+    if f == 0.0 {
+        return if f.is_sign_negative() { "-0" } else { "0" }.into();
+    }
+    // `{:.5e}` rounds the exact value half-even to 6 digits, as Python does
+    let sci = format!("{f:.5e}");
+    let (mantissa, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
+    let exp: i32 = exp.parse().unwrap_or(0);
+    let strip = |s: &str| {
+        if s.contains('.') {
+            s.trim_end_matches('0').trim_end_matches('.').to_string()
+        } else {
+            s.to_string()
+        }
+    };
+    if (-4..6).contains(&exp) {
+        strip(&format!("{f:.prec$}", prec = (5 - exp) as usize))
+    } else {
+        let sign = if exp < 0 { '-' } else { '+' };
+        format!("{}e{sign}{:02}", strip(mantissa), exp.abs())
     }
 }
 
@@ -4803,6 +5230,32 @@ mod tests {
             assert_eq!(fmt_f(*v, 1, false), *d, "{v}");
         }
         assert_eq!(fmt_f(f64::NAN, 2, true), "nan");
+        // Python 3.12 format(v, "g")
+        let g: Vec<String> = [
+            15.0, 10.0, 12.5, 0.1, 1234567.0, 0.00001234, 100000.0, 999999.5, 2.5e-5, -0.0, 0.0001,
+            1.0, 1e16,
+        ]
+        .into_iter()
+        .map(fmt_g)
+        .collect();
+        assert_eq!(
+            g,
+            [
+                "15",
+                "10",
+                "12.5",
+                "0.1",
+                "1.23457e+06",
+                "1.234e-05",
+                "100000",
+                "1e+06",
+                "2.5e-05",
+                "-0",
+                "0.0001",
+                "1",
+                "1e+16"
+            ]
+        );
         assert_eq!(
             centroid_words(-0.7994443439900589, 103.21224206034377),
             "the project boundary file (centroid 0.7994° S, 103.2122° E)"

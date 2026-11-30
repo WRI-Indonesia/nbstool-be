@@ -205,6 +205,8 @@ async fn generate_extra_tags(
     let mut tags = vec![("User input: DD-Month-Year".to_string(), json!(today))];
     if let Some(Some(name)) = session.filter(|n| n.as_ref().is_some_and(|n| !n.is_empty())) {
         tags.push(("PROJECT TITTLE".into(), json!(name)));
+        // the 2026-11-30 cover's spelling
+        tags.push(("User Input: Project Name".into(), json!(name)));
     }
     *touched = true;
     let user = core::current_user(req).await.map_err(Fail::Db)?;
