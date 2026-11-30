@@ -110,9 +110,15 @@ pub async fn generate_v3(
     let (aoi, settings) = crate::figures::aoi_and_settings(&session_id)
         .await
         .map_err(GenFail::Py)?;
-    let mut context =
-        nbstool_doccontext::build_context(analyzer.as_ref(), &form, &user_input, &extra)
-            .map_err(GenFail::Py)?;
+    let catalog = crate::documents_read::wildlife_catalog().await;
+    let mut context = nbstool_doccontext::build_context(
+        analyzer.as_ref(),
+        &form,
+        &user_input,
+        &extra,
+        Some(&catalog),
+    )
+    .map_err(GenFail::Py)?;
 
     std::fs::create_dir_all(OUTPUT_FOLDER).map_err(|e| GenFail::Py(e.to_string()))?;
     let stamp = chrono::Local::now().format("%Y%m%d%H%M%S").to_string();

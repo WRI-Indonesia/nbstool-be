@@ -377,3 +377,7 @@ pub const AOH_TAXON_FIELDS: [(&str, &str); 4] = [
     ("Amphibian", "amphibian_number_of_species"),
     ("Reptile", "reptile_number_of_species"),
 ];
+
+/// `config.WILDLIFE_LONGFORM_TABLE`: the wildlife-conservation monitoring catalogue (one row per
+/// IUCN conservation action code x indicator) beside the other catalogues under V3_BUCKET.
+pub const WILDLIFE_LONGFORM_TABLE: &str = "wildlife_conservation_longform_v3.csv";

@@ -170,6 +170,57 @@ fn py_sum(items: impl IntoIterator<Item = Value>) -> R<Value> {
     Ok(acc)
 }
 
+/// `wildlife_actions(pathway, selections)`: the site's wildlife conservation actions (4.4), each
+/// `{code, conservation_action, conservation_activity, selected}`; `selected` = its code is in
+/// `selections.wildlife.activities` (an empty list means none chosen).
+pub fn wildlife_actions(pathway: &Value, selections: &Value) -> R<Vec<Value>> {
+    let stored = match pathway {
+        Value::Object(_) => or(&get(pathway, "conservation_actions")?, json!({})),
+        _ => json!({}),
+    };
+    let picked = match selections {
+        Value::Object(_) => or(&get(selections, "wildlife")?, json!({})),
+        _ => json!({}),
+    };
+    let codes: Vec<String> = match picked {
+        Value::Object(_) => py_iter(&or(&get(&picked, "activities")?, json!([])))?
+            .iter()
+            .map(py_str)
+            .collect(),
+        _ => Vec::new(),
+    };
+    let mut out = Vec::new();
+    for a in py_iter(&or(&get(&stored, "actions")?, json!([])))? {
+        if a.is_object() {
+            let code = py_str(&get(&a, "code")?);
+            out.push(json!({
+                "code": code,
+                "conservation_action": get(&a, "conservation_action")?,
+                "conservation_activity": get(&a, "conservation_activity")?,
+                "selected": codes.contains(&code),
+            }));
+        }
+    }
+    Ok(out)
+}
+
+/// `_sentences(items)`: distinct `str(i).strip().rstrip(".")` of the truthy items, "; "-joined.
+fn sentences(items: &[Value]) -> Value {
+    let mut distinct: Vec<String> = Vec::new();
+    for i in items.iter().filter(|i| truthy(i)) {
+        let s = py_str(i);
+        let s = s.trim_matches(py_space).trim_end_matches('.').to_string();
+        if !distinct.contains(&s) {
+            distinct.push(s);
+        }
+    }
+    if distinct.is_empty() {
+        Value::Null
+    } else {
+        json!(distinct.join("; "))
+    }
+}
+
 fn site_characterisation_tags(si: &Value, pathway: &Value) -> R<Tags> {
     let mut tags = Tags::default();
     let s = |k: &str| get(si, k);
@@ -179,6 +230,8 @@ fn site_characterisation_tags(si: &Value, pathway: &Value) -> R<Tags> {
     tags.set("Site Characterisation: Level 3", s("subdistrict")?);
     tags.set("Site Characterisation: Level 4", s("village")?);
     tags.set("Site Characterisation: Country", s("country")?);
+    tags.set("Site Characterisation: Province", s("province")?);
+    tags.set("Site Characterisation: District", s("district")?);
     let location = join(
         &[
             s("village")?,
@@ -257,7 +310,30 @@ fn site_characterisation_tags(si: &Value, pathway: &Value) -> R<Tags> {
         Some(d) if truthy(&d) => label(&get(&d, "dict")?),
         _ => Value::Null,
     };
-    tags.set("Site Characterisation: slope categories", slope);
+    tags.set("Site Characterisation: slope categories", slope.clone());
+    tags.set("Site Characterisation: dominant slope class", slope);
+    let mut distribution = Vec::new();
+    for s in slopes.iter().filter(|s| s.is_object()) {
+        let l = label(&get(s, "dict")?);
+        if truthy(&l) && py_gt(&or(&get(s, "percentage")?, json!(0)), &json!(0))? {
+            distribution.push(json!(format!(
+                "{} {}%",
+                py_str(&l),
+                py_str(&pct(&get(s, "percentage")?))
+            )));
+        }
+    }
+    tags.set(
+        "Site Characterisation: slope class distribution (% of AOI)",
+        join(&distribution, ", "),
+    );
+    for bound in ["min", "max"] {
+        let metres = s(&format!("{bound}_elevation"))?;
+        tags.set(
+            &format!("Site Characterisation: {bound}imum elevation (m asl)"),
+            is_num(&metres).map_or(Value::Null, |f| json!(fmt_f(f, 0, true))),
+        );
+    }
 
     let classes: Vec<Value> = py_iter(&get_or(si, "land_cover_class", json!([]))?)?
         .into_iter()
@@ -383,6 +459,51 @@ fn burned_area_tags(climate: &Value) -> R<Tags> {
         "Site Characterisation: Historical Burned Area",
         ha(&get(climate, "total_burned_area")?),
     );
+    tags.set(
+        "Threat: cumulative burned area (ha)",
+        ha(&get(climate, "total_burned_area")?),
+    );
+    Ok(tags)
+}
+
+/// `_one_dp`: thousands separators, 1 dp.
+fn one_dp(v: &Value) -> Value {
+    is_num(v).map_or(Value::Null, |f| json!(fmt_f(f, 1, true)))
+}
+
+/// `_climate_tags` (3.1-3.4 as the cards show them).
+fn climate_tags(climate: &Value) -> R<Tags> {
+    let mut tags = Tags::default();
+    for (label, key) in [("minimum", "min"), ("maximum", "max"), ("average", "avg")] {
+        tags.set(
+            &format!("Climate: annual mean temperature \u{2013} {label} (\u{b0}C)"),
+            one_dp(&get(climate, &format!("temperature_{key}_number"))?),
+        );
+        tags.set(
+            &format!("Climate: annual precipitation \u{2013} {label} (mm)"),
+            one_dp(&get(climate, &format!("precipitation_{key}_number"))?),
+        );
+    }
+    for (tag, key) in [
+        (
+            "Climate: current carbon storage (tC)",
+            "total_carbon_storage",
+        ),
+        (
+            "Climate: above-ground biomass carbon (tC)",
+            "above_ground_biomass_number",
+        ),
+        (
+            "Climate: below-ground biomass carbon (tC)",
+            "below_ground_biomass_number",
+        ),
+        (
+            "Climate: soil organic carbon (tC)",
+            "soil_organic_carbon_number",
+        ),
+    ] {
+        tags.set(tag, ha(&get(climate, key)?));
+    }
     Ok(tags)
 }
 
@@ -485,6 +606,25 @@ fn threat_tags(threat: &Value) -> R<Tags> {
          extreme climate)",
         join(&py_iter(&or(&get(&drivers, "natural")?, json!([])))?, ", "),
     );
+
+    // 7.3 land degradation: the share is of the area the layer assessed (its three classes)
+    let degradation = get_or(threat, "land degradation", json!({}))?;
+    let degraded = get(&degradation, "degraded_ha")?;
+    tags.set("Threat: degraded area (ha)", ha(&degraded));
+    tags.set(
+        "Threat: remaining stable",
+        ha(&get(&degradation, "stable_ha")?),
+    );
+    let assessed = py_sum(
+        ["degraded_ha", "stable_ha", "improved_ha"]
+            .iter()
+            .map(|k| Ok(or(&get(&degradation, k)?, json!(0))))
+            .collect::<R<Vec<_>>>()?,
+    )?;
+    if truthy(&assessed) {
+        let share = py_div(&or(&degraded, json!(0)), &assessed)? * 100.0;
+        tags.set("Threat: percentage of degraded land", pct(&json!(share)));
+    }
 
     tags.set(
         "Threat: canal proximity (High / Moderate / Low)",
@@ -596,6 +736,24 @@ fn nature_tags(nature: &Value) -> R<Tags> {
         "Nature: total wildlife species",
         n("total_wildlife_species")?,
     );
+    tags.set(
+        "Nature: total wildlife species (Area of Habitat)",
+        n("total_wildlife_species")?,
+    );
+    tags.set(
+        "Nature: number of species with >90% habitat in project area",
+        get(&or(&n("over_90_species")?, json!({})), "count")?,
+    );
+    tags.set(
+        "Nature: plant species occurrence count (GBIF, 2000\u{2013}2026)",
+        n("plant_number_of_species")?,
+    );
+    for (numeral, key) in [("I", "i"), ("II", "ii"), ("III", "iii")] {
+        tags.set(
+            &format!("Nature: CITES Appendix {numeral} species count"),
+            n(&format!("plant_cites_appendix_{key}"))?,
+        );
+    }
     tags.set(
         "Nature: amphibian species count",
         n("amphibian_number_of_species")?,
@@ -1301,15 +1459,18 @@ fn education_totals(form: &Value, out: &mut Map<String, Value>) -> R<()> {
     Ok(())
 }
 
-/// `build_context(analyzer, form, user_input, extra_tags)`: the whole docxtpl context minus the
-/// `t` function, in Python's key order (`tags` is t's lookup; `nbstool_docx::render` rebuilds `t`
-/// from it). `form` and `user_input` are the dicts `load_draft` returns; `extra_tags` is in
-/// insertion order. Err is the message of the exception the Python raises.
+/// `build_context(analyzer, form, user_input, extra_tags, wildlife_catalog)`: the whole docxtpl
+/// context minus the `t` function, in Python's key order (`tags` is t's lookup;
+/// `nbstool_docx::render` rebuilds `t` from it). `form` and `user_input` are the dicts
+/// `load_draft` returns; `extra_tags` is in insertion order; `wildlife_catalog` is
+/// `load_wildlife_table`'s dict (None: the CSV route passes none). Err is the message of the
+/// exception the Python raises.
 pub fn build_context(
     analyzer: Option<&Analyzer>,
     form: &Value,
     user_input: &Value,
     extra_tags: &[(String, Value)],
+    wildlife_catalog: Option<&Map<String, Value>>,
 ) -> R<Value> {
     let col = |f: fn(&Analyzer) -> &Value| analyzer.map_or(json!({}), |a| or(f(a), json!({})));
     let si = col(|a| &a.site_information_json);
@@ -1340,6 +1501,7 @@ pub fn build_context(
     }
     tags.update(site_characterisation_tags(&si, &pathway)?);
     tags.update(burned_area_tags(&climate)?);
+    tags.update(climate_tags(&climate)?);
     tags.update(threat_tags(&threat)?);
     tags.update(pathway_tags(&pathway, &threat)?);
     tags.update(nature_tags(&nature)?);
@@ -1552,6 +1714,97 @@ pub fn build_context(
         ecos.push(Value::Object(entry));
     }
 
+    // Wildlife conservation block (4.4): the saved plan's activities and indicator rows when it
+    // has any, else the pathway-screen picks and their catalogue rows.
+    let site_wildlife = wildlife_actions(&pathway, &selections)?;
+    let picked_wildlife: Vec<&Value> = site_wildlife
+        .iter()
+        .filter(|a| a["selected"] == json!(true))
+        .collect();
+    let plan_wildlife: Vec<Value> = py_iter(&or(
+        &get(&or(&get(&mp_plan, "wildlife")?, json!({})), "activities")?,
+        json!([]),
+    ))?
+    .into_iter()
+    .filter(Value::is_object)
+    .collect();
+    let mut wildlife_names = Vec::new();
+    let mut wildlife_rows = Vec::new();
+    if !plan_wildlife.is_empty() {
+        for a in &plan_wildlife {
+            wildlife_names.push(get(a, "name")?);
+        }
+        for a in &plan_wildlife {
+            for group in py_iter(&get_or(a, "groups", json!([]))?)? {
+                if !group.is_object() {
+                    continue;
+                }
+                for item in py_iter(&get_or(&group, "items", json!([]))?)? {
+                    if item.is_object() {
+                        wildlife_rows.push(json!({
+                            "benefit": or(&get(&group, "benefit")?, json!("")),
+                            "indicator": or(&get(&item, "label")?, json!("")),
+                            "unit": or(&get(&item, "unit")?, json!("")),
+                            "freq": or(&get(&item, "freq")?, json!("")),
+                            "source": or(&get(&item, "source")?, json!("")),
+                        }));
+                    }
+                }
+            }
+        }
+    } else {
+        for a in &picked_wildlife {
+            wildlife_names.push(or(
+                &a["conservation_activity"],
+                a["conservation_action"].clone(),
+            ));
+        }
+        for a in &picked_wildlife {
+            let code = a["code"].as_str().unwrap_or_default();
+            let slot = wildlife_catalog
+                .and_then(|c| c.get(code))
+                .map_or(json!({}), |s| or(s, json!({})));
+            for row in py_iter(&get_or(&slot, "indicators", json!([]))?)? {
+                wildlife_rows.push(json!({
+                    "benefit": row["benefit"], "indicator": row["indicator"], "unit": row["unit"],
+                    "freq": row["frequency"], "source": row["method"],
+                }));
+            }
+        }
+    }
+    let mut seen_rows: Vec<(Value, Value)> = Vec::new();
+    let mut deduped = Vec::new();
+    for r in wildlife_rows {
+        let key = (r["benefit"].clone(), r["indicator"].clone());
+        hashable(&key.0)?;
+        hashable(&key.1)?;
+        if !seen_rows
+            .iter()
+            .any(|(b, i)| py_eq(b, &key.0) && py_eq(i, &key.1))
+        {
+            seen_rows.push(key);
+            deduped.push(r);
+        }
+    }
+    let wildlife_rows = deduped;
+    tags.set(
+        "NbS Pathway: Chosen Wildlife Conservation Activities",
+        sentences(&wildlife_names),
+    );
+    let site_names: Vec<Value> = site_wildlife
+        .iter()
+        .map(|a| {
+            or(
+                &a["conservation_activity"],
+                a["conservation_action"].clone(),
+            )
+        })
+        .collect();
+    tags.set(
+        "NbS Pathway: List of Wildlife Conservation Activities",
+        sentences(&site_names),
+    );
+
     let mut species_rows = Vec::new();
     for s in py_iter(&get_or(&nature, "species_list", json!([]))?)? {
         if s.is_object() {
@@ -1603,6 +1856,28 @@ pub fn build_context(
         "NbS Pathway: Protect / Manage / Restore",
         join(&chosen_pathways, " + "),
     );
+    // the ecosystems the user toggled a pathway on; before any choice, the dominant one
+    let mut chosen_ecosystems = Vec::new();
+    for (key, name) in [
+        ("forest", "Dryland forest"),
+        ("mangrove", "Mangrove"),
+        ("peatland", "Peatland"),
+    ] {
+        let selection = or(&get(&selections, key)?, json!({}));
+        for pw in ["protect", "manage", "restore"] {
+            if truthy(&get(&selection, pw)?) {
+                chosen_ecosystems.push(json!(name));
+                break;
+            }
+        }
+    }
+    tags.set(
+        "NbS Pathway: selected ecosystem(s) (Dryland forest / Mangrove / Peatland)",
+        or(
+            &join(&chosen_ecosystems, " / "),
+            tags.get("Threat: Forest / Mangrove / Peatland"),
+        ),
+    );
     let mut run_duration = get(&assumptions, "duration_years")?;
     if !truthy(&run_duration) {
         run_duration = get(&or(&get(&pathway, "duration_years")?, json!({})), "default")?;
@@ -1612,7 +1887,38 @@ pub fn build_context(
         tags.set("NbS Pathway: x duration", text.clone());
         tags.set(
             "NbS Pathway: Duration of protection (10–40 years, default 30)",
+            text.clone(),
+        );
+        tags.set(
+            "NbS Pathway: Duration of intervention (10–70 years, default 30)",
             text,
+        );
+    }
+
+    // benefit figures the monitoring summary quotes; gross = before carbon-risk deductions
+    let mut gross = Vec::new();
+    for key in ["avoided_emissions", "arr_sequestration"] {
+        let b = or(&get(&benefit, key)?, json!({}));
+        if truthy(&get(&b, "applicable")?) {
+            gross.push(get(&b, "total_tco2e")?);
+        }
+    }
+    if gross.iter().any(|g| !g.is_null()) {
+        let total = py_sum(gross.iter().map(|g| or(g, json!(0.0))))?;
+        tags.set("Potential Benefit: gross ERR (tCO₂e)", ha(&total));
+    }
+    let connectivity = or(&get(&benefit, "ecological_connectivity")?, json!({}));
+    if truthy(&get(&connectivity, "applicable")?) {
+        tags.set(
+            "Potential Benefit: Maintenance of Ecological Connectivity (hectare)",
+            ha(&get(&connectivity, "habitat_ha_total")?),
+        );
+    }
+    let habitat_loss = or(&get(&benefit, "habitat_loss_avoided")?, json!({}));
+    if truthy(&get(&habitat_loss, "applicable")?) {
+        tags.set(
+            "Potential Benefit: avoided_loss_ha",
+            ha(&get(&habitat_loss, "habitat_loss_avoided_ha")?),
         );
     }
 
@@ -1642,6 +1948,19 @@ pub fn build_context(
     for (i, eco) in ecos.into_iter().enumerate() {
         out.insert(format!("eco{i}"), eco);
     }
+    out.insert(
+        "wild".into(),
+        json!({ "indicator_rows": Value::Array(wildlife_rows) }),
+    );
+    // "Over [duration] years": the bare number, where the tag itself reads "30 years"
+    out.insert(
+        "duration_number".into(),
+        if truthy(&run_duration) {
+            json!(py_str(&run_duration))
+        } else {
+            json!("[NbS Pathway: Duration of intervention (10–70 years, default 30)]")
+        },
+    );
     out.insert(
         "benefit_avoided_tco2e".into(),
         carbon_text(&benefit_avoided),
@@ -4523,7 +4842,9 @@ mod tests {
             "seIplc": [{"name": "Sundanese", "individuals": 555}],
             "seHhLivelihood": {"other": 44, "forestry-nbs": 42, "fishery-aquaculture": 0},
         });
-        let ctx = build_context(None, &form, &json!({}), &[]).ok().unwrap();
+        let ctx = build_context(None, &form, &json!({}), &[], None)
+            .ok()
+            .unwrap();
         let t = |k: &str| ctx["tags"].get(k).cloned();
         assert_eq!(ctx["education_primary"], json!("546"));
         assert_eq!(
@@ -4572,13 +4893,14 @@ mod tests {
             &json!({}),
             &json!({"DD-Month-Year": "1 May", "x": null}),
             &[],
+            None,
         )
         .ok()
         .unwrap();
         let t = |k: &str| ctx["tags"].get(k).cloned();
         assert_eq!(ctx["eco0"]["activities_all"], json!("M1"));
         assert_eq!(
-            build_context(None, &json!({}), &json!({}), &[])
+            build_context(None, &json!({}), &json!({}), &[], None)
                 .ok()
                 .unwrap()["education_higher"],
             json!("[People: Education Level]")
@@ -4589,13 +4911,53 @@ mod tests {
             Some(json!("Manage"))
         );
         assert_eq!(t("User input: DD-Month-Year"), Some(json!("1 May")));
+        assert_eq!(
+            t("NbS Pathway: selected ecosystem(s) (Dryland forest / Mangrove / Peatland)"),
+            Some(json!("Dryland forest"))
+        );
+
+        // Wildlife: only the ticked code is "chosen"; its indicators come from the catalogue.
+        let mut w = a.clone();
+        w.intervention_eligibility_json["conservation_actions"] = json!({"actions": [
+            {"code": "1.1", "conservation_action": "Site/area protection",
+             "conservation_activity": "Protect habitat."},
+            {"code": "2.1", "conservation_action": "Site/area management",
+             "conservation_activity": "Manage the area."}]});
+        w.benefit_json["assumptions"]["selections"]["wildlife"] = json!({"activities": ["2.1"]});
+        let row = json!({"benefit": "B", "indicator": "I", "unit": "ha", "frequency": "Annually", "method": "M"});
+        let catalog = json!({"2.1": {"indicators": [row, row]}});
+        let ctx =
+            build_context(Some(&w), &json!({}), &json!({}), &[], catalog.as_object()).unwrap();
+        let t = |k: &str| ctx["tags"].get(k).cloned();
+        assert_eq!(
+            t("NbS Pathway: Chosen Wildlife Conservation Activities"),
+            Some(json!("Manage the area"))
+        );
+        assert_eq!(
+            t("NbS Pathway: List of Wildlife Conservation Activities"),
+            Some(json!("Protect habitat; Manage the area"))
+        );
+        assert_eq!(
+            ctx["wild"]["indicator_rows"],
+            json!([{"benefit": "B", "indicator": "I", "unit": "ha", "freq": "Annually", "source": "M"}])
+        );
+        let picks: Vec<Value> = wildlife_actions(
+            &w.intervention_eligibility_json,
+            &w.benefit_json["assumptions"]["selections"],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|a| a["selected"].clone())
+        .collect();
+        assert_eq!(picks, [json!(false), json!(true)]);
+        assert_eq!(ctx["eco0"]["activities_all"], json!("M1"));
 
         let bad = Analyzer {
             site_information_json: json!([1]),
             ..a
         };
         assert_eq!(
-            build_context(Some(&bad), &json!({}), &json!({}), &[]).err(),
+            build_context(Some(&bad), &json!({}), &json!({}), &[], None).err(),
             Some("'list' object has no attribute 'get'".into())
         );
     }

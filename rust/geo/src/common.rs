@@ -740,6 +740,124 @@ pub fn parse_csv(text: &str) -> Vec<Vec<String>> {
     records
 }
 
+/// `load_wildlife_table(layer)`: the wildlife-conservation monitoring catalogue keyed on IUCN
+/// conservation action code, `{code: {"code", "conservation_action", "activity", "indicators":
+/// [rows]}}` in first-seen order. Read once per process (`lru_cache(maxsize=1)`), keyed here by
+/// the resolved path.
+pub fn load_wildlife_table(
+    settings: &Settings,
+    layer: &str,
+) -> Result<std::sync::Arc<serde_json::Map<String, Value>>> {
+    use std::sync::{Arc, Mutex};
+    type Cached = Option<(String, Arc<serde_json::Map<String, Value>>)>;
+    static CACHE: Mutex<Cached> = Mutex::new(None);
+    let path = settings.layer_path(layer)?;
+    if let Ok(g) = CACHE.lock()
+        && let Some((_, t)) = g.as_ref().filter(|(p, _)| *p == path)
+    {
+        return Ok(t.clone());
+    }
+    let (header, rows) = read_layer_csv(settings, layer)?;
+    let table = Arc::new(parse_wildlife_table(layer, &header, &rows)?);
+    if let Ok(mut g) = CACHE.lock() {
+        *g = Some((path, table.clone()));
+    }
+    Ok(table)
+}
+
+const WILDLIFE_INDICATOR_KEYS: [&str; 8] = [
+    "benefit_category",
+    "benefit",
+    "indicator",
+    "unit",
+    "frequency",
+    "method",
+    "reference",
+    "definition",
+];
+
+/// The body of `load_wildlife_table` on the parsed CSV (`dtype=str`, `fillna("")`).
+pub fn parse_wildlife_table(
+    layer: &str,
+    header: &[String],
+    rows: &[Vec<String>],
+) -> Result<serde_json::Map<String, Value>> {
+    use crate::pathway::activity_list::{is_na, py_space};
+    // pandas drops a UTF-8 BOM before the first header
+    let cols: Vec<&str> = header
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            if i == 0 {
+                c.trim_start_matches('\u{feff}')
+            } else {
+                c.as_str()
+            }
+        })
+        .collect();
+    let mut missing: Vec<&str> = ["code", "conservation_action", "activity"]
+        .into_iter()
+        .chain(WILDLIFE_INDICATOR_KEYS)
+        .filter(|r| !cols.contains(r))
+        .collect();
+    if !missing.is_empty() {
+        missing.sort_unstable();
+        let list: Vec<String> = missing.iter().map(|m| format!("'{m}'")).collect();
+        return Err(Error::new(
+            "ValueError",
+            format!("{layer} is missing columns [{}].", list.join(", ")),
+        ));
+    }
+    // df[name] is the first column of that name (pandas renames repeats `name.1`)
+    let at = |name: &str| cols.iter().position(|c| *c == name).unwrap_or(0);
+    let field = |r: &[String], name: &str| -> String {
+        match r.get(at(name)) {
+            Some(v) if !is_na(v) => v.trim_matches(py_space).to_string(),
+            _ => String::new(),
+        }
+    };
+    let mut table = serde_json::Map::new();
+    for r in rows {
+        let code = field(r, "code");
+        let slot = table.entry(code.clone()).or_insert_with(|| {
+            json!({"code": code, "conservation_action": field(r, "conservation_action"),
+                   "activity": field(r, "activity"), "indicators": []})
+        });
+        let row: serde_json::Map<String, Value> = WILDLIFE_INDICATOR_KEYS
+            .iter()
+            .map(|k| (k.to_string(), Value::String(field(r, k))))
+            .collect();
+        if let Some(Value::Array(list)) = slot.get_mut("indicators") {
+            list.push(Value::Object(row));
+        }
+    }
+    Ok(table)
+}
+
+#[cfg(test)]
+mod wildlife_tests {
+    #[test]
+    fn shape_strip_and_missing_columns() {
+        let text = "code,conservation_action,activity,benefit_category,benefit,indicator,unit,frequency,method,reference,definition\n\
+                    1.1, Site , Protect ,Nature,b,i1,u,f,m,r,d\n\
+                    2.1,Mgmt,Manage,,NA,i2,,,,,\n\
+                    1.1,Site,Protect,People,b,i3,u,f,m,r,d\n";
+        let mut recs = super::parse_csv(text).into_iter();
+        let header = recs.next().unwrap();
+        let rows: Vec<_> = recs.collect();
+        let t = super::parse_wildlife_table("w.csv", &header, &rows).unwrap();
+        assert_eq!(t.keys().collect::<Vec<_>>(), ["1.1", "2.1"]);
+        assert_eq!(t["1.1"]["conservation_action"], "Site");
+        assert_eq!(t["1.1"]["indicators"].as_array().unwrap().len(), 2);
+        assert_eq!(t["2.1"]["indicators"][0]["benefit"], "");
+        let e = super::parse_wildlife_table("w.csv", &header[2..], &rows).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "ValueError: w.csv is missing columns ['code', 'conservation_action']."
+        );
+    }
+}
+
 #[cfg(test)]
 mod csv_tests {
     #[test]

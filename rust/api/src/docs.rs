@@ -68,10 +68,10 @@ pub async fn landing(_req: Req) -> Response {
 }
 
 pub async fn specs(req: Req) -> Response {
-    // embedded: it ships with the code it describes (the original opens it per request)
-    match read_text(include_bytes!(
-        "../../../application/apis/_templates/specs.yaml"
-    )) {
+    // embedded: it ships with the code it describes (the original opens it per request).
+    // api/specs.yaml is main's application/apis/_templates/specs.yaml (the wildlife update,
+    // 2026-11-29); this branch's Python tree still has the older file.
+    match read_text(include_bytes!("../specs.yaml")) {
         // request.scheme: gunicorn serves plain http and no ProxyFix is installed
         Ok(text) => core::respond(
             200,

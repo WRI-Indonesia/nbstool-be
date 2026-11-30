@@ -16,13 +16,40 @@ pub async fn monitoring_activities(_req: Req) -> Response {
         let activity = ACTIVITY
             .get_or_try_init(|| load_activity_table(ACTIVITY_TABLE))
             .await?;
-        Ok::<_, Fail>(activities_result(longform, activity))
+        let mut results = activities_result(longform, activity);
+        // one item per IUCN action code, code-sorted; empty when the catalogue cannot be read
+        let wildlife: Vec<Value> = {
+            let catalog = wildlife_catalog().await;
+            let mut slots: Vec<(&String, &Value)> = catalog.iter().collect();
+            slots.sort_by(|a, b| a.0.cmp(b.0));
+            slots.into_iter().map(|(_, slot)| slot.clone()).collect()
+        };
+        results["wildlife_activities"] = Value::Array(wildlife);
+        Ok::<_, Fail>(results)
     }
     .await;
     match result {
         Ok(results) => core::with_header(ok(results), "cache-control", "public, max-age=86400"),
         Err(e) => e.respond().await,
     }
+}
+
+/// `v3.wildlife_catalog()`: `load_wildlife_table(WILDLIFE_LONGFORM_TABLE)`, or empty when it
+/// cannot be read (logged): a missing catalogue costs the wildlife rows, never the response.
+pub(crate) async fn wildlife_catalog() -> std::sync::Arc<Map<String, Value>> {
+    use nbstool_geo::{common::load_wildlife_table, config::WILDLIFE_LONGFORM_TABLE};
+    let loaded = async {
+        let settings = nbstool_geo::settings::Settings::load(&ctx().await.app).await?;
+        crate::figures::init_gdal();
+        tokio::task::spawn_blocking(move || load_wildlife_table(&settings, WILDLIFE_LONGFORM_TABLE))
+            .await
+            .map_err(|e| nbstool_geo::Error::new("RuntimeError", e.to_string()))?
+    }
+    .await;
+    loaded.unwrap_or_else(|e| {
+        eprintln!("ERROR wildlife catalogue could not be read: {e}");
+        Default::default()
+    })
 }
 
 /// The route body between the two loads and the response.
@@ -796,6 +823,8 @@ fn plan_seed(analyzer: Option<&Analyzer>) -> Result<Value, String> {
         &get(&or(&get(&benefit, "assumptions")?, json!({})), "selections")?,
         json!({}),
     );
+    // the site's 4.4 actions with the pathway-screen picks marked
+    let wildlife = nbstool_doccontext::wildlife_actions(pathway, &selections)?;
     let activities = or(&get(&general, "activities")?, json!([]));
     let mut ecosystems = Vec::new();
     for card in py_iter(&cards)? {
@@ -825,7 +854,12 @@ fn plan_seed(analyzer: Option<&Analyzer>) -> Result<Value, String> {
             "interventions": interventions,
         }));
     }
-    Ok(json!({ "selections": selections, "activities": activities, "ecosystems": ecosystems }))
+    Ok(json!({
+        "selections": selections,
+        "wildlife_activities": wildlife,
+        "activities": activities,
+        "ecosystems": ecosystems,
+    }))
 }
 
 // ---- Python semantics over JSON values ----
@@ -1000,6 +1034,7 @@ mod tests {
             plan_seed(Some(&a)).unwrap(),
             json!({
                 "selections": {"forest": true},
+                "wildlife_activities": [],
                 "activities": [1],
                 "ecosystems": [
                     {"ecosystem": 2, "key": "mangrove", "label": "Mangrove", "interventions": [
@@ -1013,7 +1048,7 @@ mod tests {
         );
         assert_eq!(
             plan_seed(None).unwrap(),
-            json!({"selections": {}, "activities": [], "ecosystems": []})
+            json!({"selections": {}, "wildlife_activities": [], "activities": [], "ecosystems": []})
         );
         let legacy = analyzer(json!(null), json!(null), json!([1, 2]));
         assert_eq!(plan_seed(Some(&legacy)).unwrap()["ecosystems"], json!([]));
@@ -1021,6 +1056,26 @@ mod tests {
         assert_eq!(
             plan_seed(Some(&bad)),
             Err("'int' object is not iterable".into())
+        );
+        let picked = analyzer(
+            json!(null),
+            json!({"assumptions": {"selections": {"wildlife": {"activities": ["2.1", 3]}}}}),
+            json!({"conservation_actions": {"actions": [
+                {"code": "2.1", "conservation_action": "Site/area management"},
+                {"code": 3, "conservation_activity": "Educate."},
+                {"code": "1.1"}
+            ]}}),
+        );
+        assert_eq!(
+            plan_seed(Some(&picked)).unwrap()["wildlife_activities"],
+            json!([
+                {"code": "2.1", "conservation_action": "Site/area management",
+                 "conservation_activity": null, "selected": true},
+                {"code": "3", "conservation_action": null,
+                 "conservation_activity": "Educate.", "selected": true},
+                {"code": "1.1", "conservation_action": null,
+                 "conservation_activity": null, "selected": false}
+            ])
         );
         let bad = analyzer(json!(null), json!([1]), json!(null));
         assert_eq!(

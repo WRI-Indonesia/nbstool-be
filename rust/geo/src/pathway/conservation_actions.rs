@@ -5,6 +5,8 @@
 //! The pandas steps are reproduced on plain rows: inner merge in left order, `drop_duplicates`
 //! keeping the first, `sort_values` (stable lexsort; the mixed `code` column orders numbers before
 //! text, as pandas' `safe_sort` does), `groupby` with sorted keys and dropped NaN keys.
+//! Since notebook `8d2b0d4` (main 2026-11-28) the summary groups on code + activity sentence and
+//! `conservation_action_count` counts distinct activity sentences.
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -269,10 +271,10 @@ pub fn analyze_conservation_actions(
     matched
         .sort_by(|a, b| text_cmp(&a.species, &b.species).then_with(|| code_cmp(&a.code, &b.code)));
 
-    // groupby(["code", "Conservation Action"]): sorted keys, NaN keys dropped
+    // groupby(["code", "Conservation Activities"]): sorted keys, NaN keys dropped
     let mut groups: Vec<(Cell, String, Vec<String>)> = Vec::new();
     for m in &matched {
-        let Cell::Text(action) = &m.action else {
+        let Cell::Text(activity) = &m.activities else {
             continue;
         };
         if m.code == Cell::Na {
@@ -281,10 +283,10 @@ pub fn analyze_conservation_actions(
         let sp = value_str(&m.species);
         match groups
             .iter_mut()
-            .find(|(c, a, _)| c.same(&m.code) && a == action)
+            .find(|(c, a, _)| c.same(&m.code) && a == activity)
         {
             Some(g) => g.2.push(sp),
-            None => groups.push((m.code.clone(), action.clone(), vec![sp])),
+            None => groups.push((m.code.clone(), activity.clone(), vec![sp])),
         }
     }
     groups.sort_by(|a, b| code_cmp(&a.0, &b.0).then_with(|| a.1.cmp(&b.1)));
@@ -308,15 +310,23 @@ pub fn analyze_conservation_actions(
         matched.iter().filter_map(f).collect::<BTreeSet<_>>().len()
     };
     let charismatic = distinct(&|m| m.species.as_str().map(str::to_string));
-    let action_count = distinct(&|m| match &m.action {
+    let action_count = distinct(&|m| match &m.activities {
         Cell::Na => None,
         c => Some(format!("{c:?}")),
     });
 
+    // action_names = species_actions.drop_duplicates("code").set_index("code")["Conservation Action"]
+    let action_name = |code: &Cell| {
+        matched
+            .iter()
+            .find(|m| m.code.same(code))
+            .map_or(Value::Null, |m| m.action.to_json())
+    };
     let actions: Vec<Value> = summary
         .iter()
-        .map(|(code, action, n, species)| {
-            json!({"code": code.py_str(), "conservation_action": action, "species_count": n,
+        .map(|(code, activity, n, species)| {
+            json!({"code": code.py_str(), "conservation_action": action_name(code),
+                   "conservation_activity": activity, "species_count": n,
                    "species": species.split(", ").map(|s| s.replace('_', " ")).collect::<Vec<_>>()})
         })
         .collect();

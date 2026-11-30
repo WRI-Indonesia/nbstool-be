@@ -41,3 +41,10 @@ RULES.md
 */tests/
 */examples/
 api/src/**/fixtures/
+
+# Local test/replay home: copies of the templates of the Python being matched (rust/deploy/RUNTIME-FILES.md)
+home/
+
+# Benchmark scratch: raw results and inputs hold real session ids (rust/bench/README.md)
+# benchmark harness, raw results and report: private
+bench/

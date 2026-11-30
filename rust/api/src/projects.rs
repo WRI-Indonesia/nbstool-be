@@ -586,7 +586,21 @@ async fn detail_inner(req: &Req) -> Result<Response, Fail> {
     let assumptions = or_dict(get(benefit, "assumptions")?);
     let selections = or_dict(get(assumptions, "selections")?);
 
-    let mut activities_selected = 0;
+    // the wildlife conservation picks (4.4's actions ticked on the pathway screen) count with the
+    // ecosystems' activities
+    let wildlife_selected: Vec<Value> =
+        nbstool_doccontext::wildlife_actions(&eligibility_json, selections)?
+            .into_iter()
+            .filter(|a| a["selected"] == json!(true))
+            .map(|a| {
+                json!({
+                    "code": a["code"],
+                    "conservation_action": a["conservation_action"],
+                    "conservation_activity": a["conservation_activity"],
+                })
+            })
+            .collect();
+    let mut activities_selected = wildlife_selected.len();
     for (key, _) in ECO_SELECTION_KEYS {
         activities_selected += len_or_empty(get(or_dict(get(selections, key)?), "activities")?)?;
     }
@@ -670,6 +684,7 @@ async fn detail_inner(req: &Req) -> Result<Response, Fail> {
         "intervention": {
             "duration_years": get(assumptions, "duration_years")?,
             "activities_selected": if activities_selected == 0 { Value::Null } else { json!(activities_selected) },
+            "wildlife_activities": wildlife_selected,
         },
         "documents": documents,
         "monitoring_plan": monitoring_plan,

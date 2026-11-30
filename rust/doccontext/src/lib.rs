@@ -5,4 +5,7 @@ pub mod ccb;
 mod py;
 pub mod v3;
 
-pub use v3::{Analyzer, build_context, centroid_words, feasibility_prefill, load_draft, py_str};
+pub use v3::{
+    Analyzer, build_context, centroid_words, feasibility_prefill, load_draft, py_str,
+    wildlife_actions,
+};

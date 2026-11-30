@@ -53,7 +53,7 @@ fn lookup<V: Copy>(table: &[(i64, V)], k: i64) -> Option<V> {
 pub type ActivityTable = HashMap<(i64, i64), Vec<Value>>;
 
 /// pandas' default `na_values` (a field equal to one of these reads as NaN).
-fn is_na(s: &str) -> bool {
+pub(crate) fn is_na(s: &str) -> bool {
     matches!(
         s,
         "" | "#N/A"
@@ -78,7 +78,7 @@ fn is_na(s: &str) -> bool {
 }
 
 /// Python `str.isspace` per character (Rust's White_Space plus the \x1c-\x1f separators).
-fn py_space(c: char) -> bool {
+pub(crate) fn py_space(c: char) -> bool {
     c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
 }
 
