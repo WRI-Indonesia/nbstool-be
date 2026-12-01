@@ -46,6 +46,11 @@ id_multi12, 2 on my_large), a frontend `selections` object, default deductions.
   1.26 on an AVX512_SKX CPU dispatches to x86-simd-sort `avx512_argsort`, which orders ties
   differently, so staging's own output on such a CPU can differ from both. Check staging's CPU
   flags; if AVX512_SKX, port `avx512-64bit-argsort.hpp` (numpy 1.26.4 sources) scalar.
+- Memory (2026-11-30): the species loops of 5.9, 5.10 and 5.11 read each species window through
+  `util::read_vrt_where` (the presence test applied at read time on the band's native u8, numpy's
+  `filled(0)` semantics kept), and `NativeGrid::area_where` / `weighted_sum` sum through
+  `py::np_sum_iter` (same 8192 blocks, no full-size f64 temporary). Per window ~2.5 MB instead
+  of ~21 MB; each pool ends with `ffi::trim_heap()` (glibc `malloc_trim(0)`). Results identical.
 - Small leftovers: Python's `union_all()` before intersects/rasterize is skipped (same point
   set); `Thrift` keeps unused variants for skipping.
 

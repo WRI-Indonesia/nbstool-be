@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::config::{ECOSYSTEM_NAMES, lookup};
 use super::inventory::{Species, candidates};
-use super::util::{NativeGrid, VrtGrid, na, pool_map, read_vrt_filled0};
+use super::util::{NativeGrid, VrtGrid, na, pool_map, read_vrt_where};
 use crate::common::{Aoi, Resampling};
 use crate::config::{AOH_RASTER_ROOT, PROB_RASTER, THREAT_ECOSYSTEM};
 use crate::py::{fmt_grouped, np_sum};
@@ -28,16 +28,16 @@ impl RiskGrid {
         Ok(Self { grid, full, risk })
     }
 
-    /// `read(path)`: WarpedVRT onto the full risk grid, nearest, the AOI window, filled(0).
-    pub fn read(&self, path: &str) -> Result<Vec<f64>> {
-        Ok(read_vrt_filled0(
+    /// `pred(read(path))`: WarpedVRT onto the full risk grid, nearest, the AOI window, filled(0),
+    /// each cell reduced to the test the caller makes on it.
+    pub fn read_where(&self, path: &str, pred: impl Fn(f64) -> bool) -> Result<Vec<bool>> {
+        read_vrt_where(
             path,
             &self.full,
-            1,
             Some(&self.grid.window),
             Resampling::Nearest,
-        )?
-        .0)
+            pred,
+        )
     }
 
     /// `allocate_loss(mask, target_ha)`: float32 allocation, highest risk first (stable on the
@@ -91,9 +91,11 @@ pub fn analyze_habitat_loss_avoided(
     };
     let rg = RiskGrid::load(settings, aoi)?;
     let g = &rg.grid;
-    let ecosystem = rg.read(&settings.layer_path(THREAT_ECOSYSTEM)?)?;
+    let ecosystem = rg.read_where(&settings.layer_path(THREAT_ECOSYSTEM)?, |e| {
+        e == ecosystem_class as f64
+    })?;
     let ecosystem_mask: Vec<bool> = (0..ecosystem.len())
-        .map(|i| g.inside[i] && ecosystem[i] == ecosystem_class as f64)
+        .map(|i| g.inside[i] && ecosystem[i])
         .collect();
     let risk_pool: Vec<bool> = (0..ecosystem.len())
         .map(|i| ecosystem_mask[i] && rg.risk[i] > 1.0)
@@ -115,10 +117,10 @@ pub fn analyze_habitat_loss_avoided(
     // (holding ~400 window-sized masks at once would not fit a large AOI).
     let union = std::sync::Mutex::new(vec![false; loss.len()]);
     let affected: Vec<bool> = pool_map(&species, workers, |sp: &Species| {
-        let h = rg.read(&format!("{root}/{}", sp.raster_path))?;
-        let habitat: Vec<bool> = (0..h.len())
-            .map(|i| ecosystem_mask[i] && h[i] == 1.0)
-            .collect();
+        let mut habitat = rg.read_where(&format!("{root}/{}", sp.raster_path), |h| h == 1.0)?;
+        for (x, e) in habitat.iter_mut().zip(&ecosystem_mask) {
+            *x = *e && *x;
+        }
         let mut u = union
             .lock()
             .map_err(|_| Error::new("RuntimeError", "worker panicked"))?;

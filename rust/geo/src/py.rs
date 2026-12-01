@@ -28,6 +28,24 @@ pub fn np_sum(a: &[f64]) -> f64 {
     total
 }
 
+/// `np_sum` of the values an iterator yields, without materialising them: the same 8192-element
+/// blocks, so the result is bit-identical to `np_sum(&collected)`.
+pub fn np_sum_iter(values: impl IntoIterator<Item = f64>) -> f64 {
+    let mut block = Vec::with_capacity(8192);
+    let mut total = 0.0;
+    for x in values {
+        block.push(x);
+        if block.len() == 8192 {
+            total += pairwise_sum(&block);
+            block.clear();
+        }
+    }
+    if !block.is_empty() {
+        total += pairwise_sum(&block);
+    }
+    total
+}
+
 /// numpy `pairwise_sum_DOUBLE` (loops_utils.h.src): below 8 elements a plain loop, up to 128 an
 /// 8-way unrolled loop, above that split in halves at a multiple of 8.
 fn pairwise_sum(a: &[f64]) -> f64 {
@@ -314,6 +332,19 @@ pub fn truthy(v: &serde_json::Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn np_sum_iter_is_np_sum() {
+        for n in [0usize, 1, 7, 8, 129, 8191, 8192, 8193, 50_000] {
+            let v: Vec<f64> = (0..n)
+                .map(|i| ((i * 7919) % 1013) as f64 * 0.37 + 1e-3)
+                .collect();
+            assert_eq!(
+                np_sum(&v).to_bits(),
+                np_sum_iter(v.iter().copied()).to_bits()
+            );
+        }
+    }
 
     #[test]
     fn formats_like_python() {

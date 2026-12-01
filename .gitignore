@@ -7,6 +7,7 @@ gcp-sa.json
 generated-geopdf/
 .claude/
 loadtest/aoi_pool.json
+loadtest/session_areas.json
 rsrc/
 build_runner/RUST-DEPLOY.md
 

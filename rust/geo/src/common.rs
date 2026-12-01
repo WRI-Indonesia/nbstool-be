@@ -1091,6 +1091,46 @@ pub fn read_window_masked(src: &Dataset, band: usize, w: &Window) -> Result<(Vec
     Ok((data, mask.into_iter().map(|m| m == 0).collect()))
 }
 
+/// `read_window_masked` with each value reduced to `pred(value)` at read time: a Byte band is
+/// read as u8 through a 256-entry table (u8 -> f64 is exact, so the same cells), any other type
+/// as f64. 2 bytes per cell instead of 9 for the species rasters.
+pub fn read_window_masked_where(
+    src: &Dataset,
+    band: usize,
+    w: &Window,
+    pred: impl Fn(f64) -> bool,
+) -> Result<(Vec<bool>, Vec<bool>)> {
+    let b = src.rasterband(band).map_err(gdal_err)?;
+    let (off, size) = (
+        (w.col_off as isize, w.row_off as isize),
+        (w.width as usize, w.height as usize),
+    );
+    let hit: Vec<bool> = if b.band_type() == gdal::raster::GdalDataType::UInt8 {
+        let table: [bool; 256] = std::array::from_fn(|v| pred(v as f64));
+        let data = b
+            .read_as::<u8>(off, size, size, None)
+            .map_err(gdal_err)?
+            .into_shape_and_vec()
+            .1;
+        data.into_iter().map(|d| table[d as usize]).collect()
+    } else {
+        let data = b
+            .read_as::<f64>(off, size, size, None)
+            .map_err(gdal_err)?
+            .into_shape_and_vec()
+            .1;
+        data.into_iter().map(pred).collect()
+    };
+    let mask = b
+        .open_mask_band()
+        .map_err(gdal_err)?
+        .read_as::<u8>(off, size, size, None)
+        .map_err(gdal_err)?
+        .into_shape_and_vec()
+        .1;
+    Ok((hit, mask.into_iter().map(|m| m == 0).collect()))
+}
+
 /// `pixel_area_by_row`: ha per pixel for each row, from the geodesic area (WGS84, Karney, as
 /// pyproj `Geod.polygon_area_perimeter`) of the row's first pixel.
 pub fn pixel_area_by_row(t: &Affine, height: usize) -> Vec<f64> {

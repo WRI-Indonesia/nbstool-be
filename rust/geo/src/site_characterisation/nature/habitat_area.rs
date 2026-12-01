@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 
 use crate::common::{
     Aoi, Ring, aoi_4326_union, calculate_mask_area_ha, pixel_area_by_row,
-    raster_geometry_mask_crop, read_window_masked,
+    raster_geometry_mask_crop, read_window_masked_where,
 };
 use crate::config::{
     AOH_INVENTORY, AOH_RASTER_ROOT, AOH_TARGET_DN, AOH_TAXON_FIELDS, OVERLAP_THRESHOLD,
@@ -239,15 +239,14 @@ fn species_habitat(
             Err(e) if e.kind == "ValueError" => return Ok(Ok(None)), // footprint intersects, raster does not
             Err(e) => return Err(e),
         };
-    let Ok((data, masked)) = read_window_masked(&src, 1, &window) else {
+    let Ok((mut presence, masked)) =
+        read_window_masked_where(&src, 1, &window, |d| d == AOH_TARGET_DN)
+    else {
         return failure();
     };
-    let presence: Vec<bool> = outside
-        .iter()
-        .zip(&masked)
-        .zip(&data)
-        .map(|((o, m), d)| !o && !m && *d == AOH_TARGET_DN)
-        .collect();
+    for ((p, o), m) in presence.iter_mut().zip(&outside).zip(&masked) {
+        *p = !o && !m && *p;
+    }
     let pixel_count = presence.iter().filter(|p| **p).count();
     if pixel_count == 0 {
         return Ok(Ok(None));
@@ -304,6 +303,7 @@ fn analyze(settings: &Settings, aoi: &Aoi) -> Result<(Value, Value)> {
             });
         }
     });
+    ffi::trim_heap();
     let slots = slots
         .into_inner()
         .map_err(|_| Error::new("RuntimeError", "worker panicked"))?;

@@ -7,7 +7,9 @@ use super::config::{
     DEGRADATION_CODE, FOREST_CHANGE_RASTER, FOREST_CHANGE_YEARS, GAIN_CODE, RESTORE_CODE, iucn_map,
 };
 use super::inventory::{Species, candidates};
-use super::util::{NativeGrid, na, nargsort_desc, np_round, pool_map, read_vrt_filled0};
+use super::util::{
+    NativeGrid, na, nargsort_desc, np_round, pool_map, read_vrt_filled0, read_vrt_where,
+};
 use crate::Result;
 use crate::common::{Aoi, Resampling};
 use crate::config::{AOH_RASTER_ROOT, PATHWAY_RASTER};
@@ -74,6 +76,7 @@ pub fn analyze_biodiversity_uplift(
     let degradation: Vec<bool> = (0..change.len())
         .map(|i| restore[i] && change[i] == DEGRADATION_CODE)
         .collect();
+    drop(change);
     let gain_10yr_ha = grid.area_where(&gain);
     let degradation_10yr_ha = grid.area_where(&degradation);
     let gain_rate = gain_10yr_ha / restore_ha / FOREST_CHANGE_YEARS;
@@ -84,15 +87,21 @@ pub fn analyze_biodiversity_uplift(
     let species = candidates(settings, aoi)?;
     let root = settings.layer_path(AOH_RASTER_ROOT)?;
     let rows: Vec<Option<Row>> = pool_map(&species, workers, |sp: &Species| {
-        let habitat = read_like(&grid, &format!("{root}/{}", sp.raster_path))?;
-        let habitat_aoi: Vec<bool> = (0..habitat.len())
-            .map(|i| grid.inside[i] && habitat[i] == 1.0)
-            .collect();
+        let mut habitat_aoi = read_vrt_where(
+            &format!("{root}/{}", sp.raster_path),
+            &grid.crop_grid(),
+            None,
+            Resampling::Nearest,
+            |h| h == 1.0,
+        )?;
+        for (x, inside) in habitat_aoi.iter_mut().zip(&grid.inside) {
+            *x = *inside && *x;
+        }
         let habitat_ha = grid.area_where(&habitat_aoi);
         if habitat_ha <= 0.0 {
             return Ok(None);
         }
-        let restore_habitat: Vec<bool> = (0..habitat.len())
+        let restore_habitat: Vec<bool> = (0..habitat_aoi.len())
             .map(|i| habitat_aoi[i] && restore[i])
             .collect();
         let restore_habitat_ha = grid.area_where(&restore_habitat);

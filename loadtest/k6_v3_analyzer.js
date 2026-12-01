@@ -114,7 +114,7 @@ export function setup() {
 
 // A finished NDJSON stream ends with an `end` line; anything else is a truncated run
 // (the status is already 200 by then, so this is the only way to tell).
-function checkStream(res, name) {
+function checkStream(res, name, sessionId) {
     const ok = check(res, {
         [`${name} status 200`]: (r) => r.status === 200,
         [`${name} stream complete`]: (r) => {
@@ -128,7 +128,7 @@ function checkStream(res, name) {
         },
     });
     if (res.status !== 200) {
-        console.warn(`${name} ${res.status} ${(res.body || '').slice(0, 200).replace(/\s+/g, ' ')}`);
+        console.warn(`${name} ${sessionId} ${res.status} ${(res.body || '').slice(0, 200).replace(/\s+/g, ' ')}`);
     }
     if (res.status === 200 && !ok) truncatedStreams.add(1);
     if (res.status === 200 && res.body) {
@@ -152,7 +152,7 @@ export default function (data) {
     const analysis = http.get(
         `${BASE_URL}/geos/feature/analysis?session_id=${sessionId}`,
         { ...params, tags: { name: 'analysis' } });
-    checkStream(analysis, 'analysis');
+    checkStream(analysis, 'analysis', sessionId);
 
     const benefit = http.post(`${BASE_URL}/geos/feature/benefit`,
         JSON.stringify({
@@ -166,5 +166,5 @@ export default function (data) {
             headers: { 'Content-Type': 'application/json' },
             tags: { name: 'benefit' },
         });
-    checkStream(benefit, 'benefit');
+    checkStream(benefit, 'benefit', sessionId);
 }

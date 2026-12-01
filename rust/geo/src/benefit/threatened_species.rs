@@ -44,10 +44,13 @@ pub fn analyze_threatened_species_habitat(
     };
     let rg = RiskGrid::load(settings, aoi)?;
     let g = &rg.grid;
-    let ecosystem = rg.read(&settings.layer_path(THREAT_ECOSYSTEM)?)?;
+    let ecosystem = rg.read_where(&settings.layer_path(THREAT_ECOSYSTEM)?, |e| {
+        e == ecosystem_class as f64
+    })?;
     let risk_pool: Vec<bool> = (0..ecosystem.len())
-        .map(|i| g.inside[i] && ecosystem[i] == ecosystem_class as f64 && rg.risk[i] > 1.0)
+        .map(|i| g.inside[i] && ecosystem[i] && rg.risk[i] > 1.0)
         .collect();
+    drop(ecosystem);
     let risk_area = g.area_where(&risk_pool);
     let projected_loss = risk_area * (1.0 - (-(rate_pct / 100.0) * duration_years as f64).exp());
     let loss = rg.allocate_loss(&risk_pool, projected_loss);
@@ -55,8 +58,10 @@ pub fn analyze_threatened_species_habitat(
     let species = candidates(settings, aoi)?;
     let root = settings.layer_path(AOH_RASTER_ROOT)?;
     let outcomes: Vec<Outcome> = pool_map(&species, workers, |sp: &Species| {
-        let h = rg.read(&format!("{root}/{}", sp.raster_path))?;
-        let habitat: Vec<bool> = (0..h.len()).map(|i| g.inside[i] && h[i] == 1.0).collect();
+        let mut habitat = rg.read_where(&format!("{root}/{}", sp.raster_path), |h| h == 1.0)?;
+        for (x, inside) in habitat.iter_mut().zip(&g.inside) {
+            *x = *inside && *x;
+        }
         let habitat_area = g.area_where(&habitat);
         if habitat_area <= 0.0 {
             return Ok(Outcome::NoHabitat);

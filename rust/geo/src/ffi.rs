@@ -690,3 +690,19 @@ pub fn warped_vrt(
     drop(wo);
     Ok(WarpedVrt { vrt, _src: src })
 }
+
+/// glibc `malloc_trim(0)` after a species pool: its threads leave freed window buffers in their
+/// malloc arenas, which glibc otherwise keeps resident (the Python route trims after each run for
+/// the same reason). No-op on other platforms; never changes a result.
+pub fn trim_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> std::ffi::c_int;
+        }
+        // SAFETY: malloc_trim takes no pointers and is thread safe; it only returns free memory.
+        unsafe {
+            malloc_trim(0);
+        }
+    }
+}

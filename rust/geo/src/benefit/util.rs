@@ -11,7 +11,7 @@ use crate::affine::Affine;
 use crate::common::{
     Aoi, Resampling, Ring, Window, aoi_in_raster_crs, geometry_mask, geometry_window, open_layer,
     pixel_area_by_row, raster_geometry_mask_crop, rasterio_nodata, read_window_masked,
-    window_transform,
+    read_window_masked_where, window_transform,
 };
 use crate::config::REFERENCE_CRS_WKT;
 use crate::ffi::{self, gdal_err};
@@ -214,21 +214,20 @@ impl NativeGrid {
 
     /// `pixel_ha[mask].sum()`
     pub fn area_where(&self, mask: &[bool]) -> f64 {
-        let picked: Vec<f64> = mask
-            .chunks(self.width.max(1))
-            .zip(&self.row_ha)
-            .flat_map(|(row, a)| row.iter().filter(|m| **m).map(move |_| *a))
-            .collect();
-        crate::py::np_sum(&picked)
+        crate::py::np_sum_iter(
+            mask.chunks(self.width.max(1))
+                .zip(&self.row_ha)
+                .flat_map(|(row, a)| row.iter().filter(|m| **m).map(move |_| *a)),
+        )
     }
 
     /// `(pixel_ha * weight * mask).sum()` over the whole grid.
     pub fn weighted_sum(&self, weight: impl Fn(usize) -> f64, mask: &[bool]) -> f64 {
         let w = self.width.max(1);
-        let all: Vec<f64> = (0..mask.len())
-            .map(|i| self.row_ha[i / w] * weight(i) * if mask[i] { 1.0 } else { 0.0 })
-            .collect();
-        crate::py::np_sum(&all)
+        crate::py::np_sum_iter(
+            (0..mask.len())
+                .map(|i| self.row_ha[i / w] * weight(i) * if mask[i] { 1.0 } else { 0.0 }),
+        )
     }
 
     /// `(crs wkt, full transform, full width, full height)` of the source: what WarpedVRT
@@ -279,6 +278,38 @@ pub fn read_vrt_filled0(
     window: Option<&Window>,
     resampling: Resampling,
 ) -> Result<(Vec<f64>, gdal::raster::GdalDataType)> {
+    let (vrt, whole) = open_warped(path, grid, resampling)?;
+    let w = window.unwrap_or(&whole);
+    let dtype = vrt.vrt.rasterband(band).map_err(gdal_err)?.band_type();
+    let (data, mask) = read_window_masked(&vrt.vrt, band, w)?;
+    Ok((filled0(data, &mask), dtype))
+}
+
+/// `pred(read_vrt_filled0(...))` per cell, without the f64 copy (`read_window_masked_where`):
+/// what the species loops need, a class or presence test.
+pub fn read_vrt_where(
+    path: &str,
+    grid: &VrtGrid,
+    window: Option<&Window>,
+    resampling: Resampling,
+    pred: impl Fn(f64) -> bool,
+) -> Result<Vec<bool>> {
+    let (vrt, whole) = open_warped(path, grid, resampling)?;
+    let zero = pred(0.0); // what filled(0) puts under the mask
+    let (hit, mask) = read_window_masked_where(&vrt.vrt, 1, window.unwrap_or(&whole), pred)?;
+    Ok(hit
+        .into_iter()
+        .zip(mask)
+        .map(|(h, m)| if m { zero } else { h })
+        .collect())
+}
+
+/// The WarpedVRT of `read_vrt_filled0` and its whole-grid window.
+fn open_warped(
+    path: &str,
+    grid: &VrtGrid,
+    resampling: Resampling,
+) -> Result<(ffi::WarpedVrt, Window)> {
     let src =
         Dataset::open(gdal_path(path)).map_err(|e| Error::new("RasterioIOError", e.to_string()))?;
     let nodata = rasterio_nodata(&src)?;
@@ -303,10 +334,7 @@ pub fn read_vrt_filled0(
         width: grid.width as i64,
         height: grid.height as i64,
     };
-    let w = window.unwrap_or(&whole);
-    let dtype = vrt.vrt.rasterband(band).map_err(gdal_err)?.band_type();
-    let (data, mask) = read_window_masked(&vrt.vrt, band, w)?;
-    Ok((filled0(data, &mask), dtype))
+    Ok((vrt, whole))
 }
 
 /// `ThreadPoolExecutor(max_workers).map(f, items)` collected in input order; the first error in
@@ -340,6 +368,7 @@ pub fn pool_map<T: Sync, R: Send>(
             });
         }
     });
+    ffi::trim_heap();
     let slots = slots
         .into_inner()
         .map_err(|_| Error::new("RuntimeError", "worker panicked"))?;
