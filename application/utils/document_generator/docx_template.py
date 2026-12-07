@@ -1,5 +1,5 @@
 # scripts/template_generator.py
-from docxtpl import DocxTemplate
+from docform import DocxTemplate
 
 import pathlib
 import base64

@@ -37,7 +37,7 @@ Cython==3.0.11
 # distributed==2024.8.1  # unused, off with v2 current-condition/benefit
 dnspython==2.6.1
 docxcompose==1.4.0
-docxtpl==0.18.0
+docform==1.1.0
 dominate==2.9.1
 # earthengine-api==0.1.418  # unused, off with v2 current-condition/benefit
 fiona==1.9.6
