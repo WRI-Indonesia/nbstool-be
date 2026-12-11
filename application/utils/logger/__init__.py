@@ -103,6 +103,10 @@ def logging(response):
                 'text': str(response.data)
             }
 
+    # an unexpected error's real message (common.handler); the response itself stays redacted
+    if g_var.get('__error_detail__'):
+        resp_data['error_detail'] = g_var.get('__error_detail__')
+
     log_func(session, resp_data)
 
     session.remove()

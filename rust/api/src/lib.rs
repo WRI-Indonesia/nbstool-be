@@ -34,7 +34,12 @@ mod users_write;
 use axum::extract::Request;
 use axum::response::Response;
 
-pub async fn handle(route: &str, mut req: Request) -> Response {
+pub async fn handle(route: &str, req: Request) -> Response {
+    let run = core::ERROR_DETAIL.scope(std::cell::RefCell::new(None), handle_route(route, req));
+    core::ROUTE.scope(route.to_string(), run).await
+}
+
+async fn handle_route(route: &str, mut req: Request) -> Response {
     let loaded = core::UserLoaded::default();
     req.extensions_mut().insert(loaded.clone());
     let origin = req.headers().get(axum::http::header::ORIGIN).cloned();

@@ -64,7 +64,10 @@ pub async fn log_request(entry: &LogEntry, status: u16, content_type: &str, body
     } else {
         "LOG_FAILED"
     };
-    let resp_data = response_data(entry, status, content_type, body);
+    let mut resp_data = response_data(entry, status, content_type, body);
+    if let Some(detail) = crate::core::error_detail() {
+        resp_data["error_detail"] = json!(detail);
+    }
     if let Err(e) = log_func(entry, log_type, resp_data).await {
         warn(format!("error in logging (after_request): {e}"));
     }

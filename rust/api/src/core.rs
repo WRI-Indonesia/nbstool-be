@@ -556,11 +556,40 @@ pub fn app_error(message: &str, status_code: Option<u16>) -> Value {
 /// `app_exception_handler(e, status_code)` for anything that is not an `AppMessageException`
 /// (a plain string such as `'not logged in'` too): shown in development, redacted elsewhere.
 pub async fn other_error(message: &str, status_code: Option<u16>) -> Value {
+    // The original logs every unexpected error (logging.exception) before redacting it; without
+    // this line a production 500 leaves no trace of its cause anywhere. 401 is a normal answer.
+    if status_code != Some(401) {
+        log_error(message);
+        // kept for the activity log row (`logging::log_request`), as `g.__error_detail__`
+        let _ =
+            ERROR_DETAIL.try_with(|d| *d.borrow_mut() = Some(message.chars().take(4000).collect()));
+    }
     if ctx().await.env == "development" {
         app_error(message, status_code)
     } else {
         app_error("-- prod redacted, please contact admin --", status_code)
     }
+}
+
+tokio::task_local! {
+    /// The route being served (`GET /geos/polygon`), set by `crate::handle` for the error log.
+    pub static ROUTE: String;
+    /// The real message of this request's unexpected error, for its activity-log row.
+    pub static ERROR_DETAIL: std::cell::RefCell<Option<String>>;
+}
+
+/// This request's unexpected-error message, if any (`g.get('__error_detail__')`).
+pub fn error_detail() -> Option<String> {
+    ERROR_DETAIL.try_with(|d| d.borrow().clone()).ok().flatten()
+}
+
+/// One line on stderr per unexpected error, in UTC so it lines up with `tbl_logger_logs.created_at`.
+fn log_error(message: &str) {
+    let route = ROUTE.try_with(String::clone).unwrap_or_else(|_| "-".into());
+    eprintln!(
+        "{} - ERROR - [{route}] - {message}",
+        chrono::Utc::now().format("%Y-%m-%d %H:%M:%S")
+    );
 }
 
 /// The 401 every login-only route answers: `app_exception_handler('not logged in', 401)`.

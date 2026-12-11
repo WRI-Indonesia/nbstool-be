@@ -54,6 +54,9 @@ def app_exception_handler(e, status_code=None, default_data={}, message='somethi
         # Unexpected failure: keep the traceback. In prod the response message is redacted
         # below, so this log line is the only place the real cause survives.
         logging.exception('{}: {}'.format(services, str(e)))
+        # The real cause, kept for the activity log (logger.logging) while the response is redacted.
+        if status_code != 401 and has_request_context():
+            g.__error_detail__ = str(e)[:4000]
 
     context = { }
 
