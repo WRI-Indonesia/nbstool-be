@@ -48,3 +48,7 @@ home/
 # Benchmark scratch: raw results and inputs hold real session ids (rust/bench/README.md)
 # benchmark harness, raw results and report: private
 bench/
+
+# Browser build (rust/wasm): build output and the box artifacts copied back
+wasm/target/
+wasm/out/

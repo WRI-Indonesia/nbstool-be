@@ -10,12 +10,17 @@ gdal = "0.18"
 gdal-sys = "0.11"
 geographiclib-rs = "0.2.7"
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
-sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio"] }
-tokio = { version = "1", features = ["rt"] }
+sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio"], optional = true }
+tokio = { version = "1", features = ["rt"], optional = true }
 parquet = { version = "53", default-features = false, features = ["snap"] }
 bytes = "1"
 # 4.4 conservation actions: pd.read_excel of the charismatic-species workbook (agent geo-streams)
 calamine = { version = "=0.28.0", default-features = false }
+
+[features]
+default = ["db"]
+# The database seam (sqlx/tokio). Off for the browser (wasm32-unknown-emscripten) build.
+db = ["dep:sqlx", "dep:tokio"]
 
 [dev-dependencies]
 # tests/streams.rs drives the async database components from pool threads (Handle::block_on)

@@ -14,6 +14,7 @@ mod ffi;
 mod generated;
 pub mod pathway;
 pub mod pipeline;
+#[cfg(feature = "db")]
 pub mod proof;
 pub mod py;
 pub mod run_analysis;

@@ -1,0 +1,69 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>nbstool wasm land cover proof</title>
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 16px; max-width: 900px; }
+  textarea { width: 100%; height: 140px; font: 12px monospace; }
+  table { border-collapse: collapse; margin-top: 8px; }
+  td, th { border: 1px solid #ccc; padding: 3px 8px; text-align: right; }
+  td:first-child, th:first-child { text-align: left; }
+  pre { background: #f4f4f4; padding: 8px; white-space: pre-wrap; }
+</style>
+<h2>Land cover 1.8, computed in this browser</h2>
+<p>Paste a GeoJSON Polygon / MultiPolygon (EPSG:4326, a bare geometry). Only raster tiles leave the
+  bucket; the area itself never leaves this page.</p>
+<textarea id="aoi">{"type":"Polygon","coordinates":[[[106.80,-6.20],[106.83,-6.20],[106.83,-6.17],[106.80,-6.17],[106.80,-6.20]]]}</textarea>
+<p><button id="go">Run land cover</button> <span id="status"></span></p>
+<div id="out"></div>
+<h3>Proof run (6 recorded AOIs vs Python)</h3>
+<pre id="log">running…</pre>
+<script type="module">
+  import { diff } from './js/compare.mjs';
+
+  const worker = new Worker('./js/worker.mjs', { type: 'module' });
+  let next = 0;
+  const pending = new Map();
+  worker.onmessage = ({ data }) => { pending.get(data.id)(data); pending.delete(data.id); };
+  const run = (geojson) => new Promise((done) => { const id = next++; pending.set(id, done); worker.postMessage({ id, geojson }); });
+
+  // your own area
+  const status = document.getElementById('status');
+  const out = document.getElementById('out');
+  document.getElementById('go').onclick = async () => {
+    status.textContent = 'running…';
+    out.textContent = '';
+    let text = document.getElementById('aoi').value;
+    try {
+      const g = JSON.parse(text);
+      text = JSON.stringify(g.type === 'FeatureCollection' ? g.features[0].geometry : g.type === 'Feature' ? g.geometry : g);
+    } catch (e) { status.textContent = `not JSON: ${e}`; return; }
+    const { result, ms, io } = await run(text);
+    if (result.error) { status.textContent = `${result.error.kind}: ${result.error.message}`; return; }
+    status.textContent = `${ms} ms, ${io.requests} requests, ${(io.bytes / 1e6).toFixed(1)} MB`;
+    const rows = result.ok[0].tables.land_cover_full;
+    out.innerHTML = `<table><tr><th>Class</th><th>Area (ha)</th><th>%</th></tr>${rows.map((r) =>
+      `<tr><td>${r.label}</td><td>${r.area_ha.toFixed(2)}</td><td>${r.pct.toFixed(2)}</td></tr>`).join('')}</table>
+      <details><summary>raw [results, view_results]</summary><pre>${JSON.stringify(result.ok, null, 1)}</pre></details>`;
+  };
+
+  // proof run
+  const AOIS = ['id_multi12', 'id_multi2', 'id_small', 'kh_large', 'my_large', 'ph_mindanao'];
+  const log = document.getElementById('log');
+  const lines = [];
+  const say = (s) => { lines.push(s); log.textContent = lines.join('\n'); };
+  let exact = 0;
+  const t0 = performance.now();
+  for (const name of AOIS) {
+    const res = await fetch(`./aois/${name}.geojson`);
+    if (!res.ok) { say(`${name}: no recorded AOI here`); continue; }
+    const { result, ms, io, errors } = await run(await res.text());
+    if (result.error) { say(`${name}: ERROR ${result.error.kind}: ${result.error.message} ${errors ?? ''}`); continue; }
+    const expected = await (await fetch(`./expected/land_cover/${name}.json`)).json();
+    const [d, rel] = diff(expected, result.ok);
+    if (!d.length) exact++;
+    say(`${name}: ${d.length ? `${d.length} DIFF, max rel ${rel.toExponential(2)}` : 'EXACT'} (${ms} ms, ${io.requests} req, ${(io.bytes / 1e6).toFixed(1)} MB)`);
+  }
+  say(`${exact}/${AOIS.length} EXACT in a Web Worker, ${Math.round(performance.now() - t0)} ms total`);
+  fetch('./report', { method: 'POST', body: lines.join('\n') });
+</script>

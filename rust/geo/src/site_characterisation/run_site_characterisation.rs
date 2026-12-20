@@ -49,6 +49,7 @@ pub const PROVIDED: [&str; 6] = [
     "social statistics",
 ];
 
+#[cfg(feature = "db")]
 /// The database-backed ports (agent geo-vector: 1.2, 1.3, 2.2, 2.5, plants, 6.3) as `Provided`
 /// entries: `gis` = `db::gis_pool`, `social` = `db::social_pool` (the APP database: 6.3 reads
 /// its `se_v3` foreign tables), `rt` = a handle of the server's tokio runtime. The pool threads

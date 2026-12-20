@@ -279,30 +279,37 @@ fn analyze(settings: &Settings, aoi: &Aoi) -> Result<(Value, Value)> {
     )]
     let slots: Mutex<Vec<Option<Result<std::result::Result<Option<(usize, f64)>, String>>>>> =
         Mutex::new((0..candidates.len()).map(|_| None).collect());
+    let work = || {
+        // AOH_GDAL_OPTIONS, scoped to these threads as rasterio.Env scopes them
+        let _ = gdal::config::set_thread_local_config_option(
+            "CPL_VSIL_CURL_ALLOWED_EXTENSIONS",
+            ".tif",
+        );
+        let _ = gdal::config::set_thread_local_config_option(
+            "GDAL_DISABLE_READDIR_ON_OPEN",
+            "EMPTY_DIR",
+        );
+        loop {
+            let k = next.fetch_add(1, Ordering::Relaxed);
+            let Some(&i) = candidates.get(k) else { break };
+            let r = species_habitat(settings, &inventory[i], &polygons, is_multi, aoi_area_ha);
+            if let Ok(mut s) = slots.lock() {
+                s[k] = Some(r);
+            }
+        }
+    };
+    #[cfg(not(target_os = "emscripten"))]
     std::thread::scope(|scope| {
         for _ in 0..workers {
-            scope.spawn(|| {
-                // AOH_GDAL_OPTIONS, scoped to these threads as rasterio.Env scopes them
-                let _ = gdal::config::set_thread_local_config_option(
-                    "CPL_VSIL_CURL_ALLOWED_EXTENSIONS",
-                    ".tif",
-                );
-                let _ = gdal::config::set_thread_local_config_option(
-                    "GDAL_DISABLE_READDIR_ON_OPEN",
-                    "EMPTY_DIR",
-                );
-                loop {
-                    let k = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(&i) = candidates.get(k) else { break };
-                    let r =
-                        species_habitat(settings, &inventory[i], &polygons, is_multi, aoi_area_ha);
-                    if let Ok(mut s) = slots.lock() {
-                        s[k] = Some(r);
-                    }
-                }
-            });
+            scope.spawn(work);
         }
     });
+    // no threads in the browser: one worker takes every candidate, in order
+    #[cfg(target_os = "emscripten")]
+    {
+        let _ = workers;
+        work();
+    }
     ffi::trim_heap();
     let slots = slots
         .into_inner()

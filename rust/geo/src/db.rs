@@ -1,10 +1,26 @@
 //! The parts of `v3/db.py` the ported components read: the label -> frontend key table.
 
+// Without the database seam (browser build) its pure helpers stay, unused.
+#![cfg_attr(not(feature = "db"), allow(dead_code, unused_imports))]
+
 use std::collections::HashMap;
 
+#[cfg(feature = "db")]
 use sqlx::PgPool;
 
 type Scope = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+/// One `tbl_list_mapping_key` row: section, sub_section, topic, sub topic, country, data_text,
+/// data_key.
+pub type KeyRow = (
+    Option<String>,
+    Option<String>,
     Option<String>,
     Option<String>,
     Option<String>,
@@ -29,6 +45,7 @@ fn norm_label(text: &str) -> String {
 }
 
 impl MappingKeys {
+    #[cfg(feature = "db")]
     /// From the application database. A failure yields an empty map, as the Python logs and
     /// caches `{}` rather than costing a card.
     pub async fn load(app_db: &PgPool) -> Self {
@@ -47,10 +64,14 @@ impl MappingKeys {
                 })
                 .collect::<std::result::Result<Vec<_>, sqlx::Error>>()
         });
+        Self::from_rows(rows.unwrap_or_default())
+    }
+
+    /// From the table's rows `(section, sub_section, topic, sub topic, country, data_text,
+    /// data_key)` in row order (the browser build gets them as JSON).
+    pub fn from_rows(rows: Vec<KeyRow>) -> Self {
         let mut map: HashMap<Scope, Vec<(String, Option<String>)>> = HashMap::new();
-        for (section, sub_section, topic, sub_topic, country, label, key) in
-            rows.unwrap_or_default()
-        {
+        for (section, sub_section, topic, sub_topic, country, label, key) in rows {
             let slot = map
                 .entry((section, sub_section, topic, sub_topic, country))
                 .or_default();
@@ -99,7 +120,9 @@ use gdal::spatial_ref::{AxisMappingStrategy, CoordTransform, SpatialRef};
 use gdal::vector::Geometry;
 use gdal_sys::OGRwkbGeometryType;
 use serde_json::Value;
+#[cfg(feature = "db")]
 use sqlx::postgres::{PgPoolOptions, PgRow};
+#[cfg(feature = "db")]
 use sqlx::{Column, Row, TypeInfo, ValueRef};
 
 use crate::common::{Aoi, M2_PER_HA, aoi_4326_union, polygons_geometry};
@@ -122,11 +145,16 @@ pub const PLANT_YEAR: &str = "year";
 pub const SOCIAL_SCHEMA: &str = "se_v3";
 
 // Pool sizing as db.py states it: GIS 8 (+4 overflow), app-database social 6 (+4), 60 s wait.
+#[cfg(feature = "db")]
 const POOL_SIZE: u32 = 8;
+#[cfg(feature = "db")]
 const SOCIAL_POOL_SIZE: u32 = 6;
+#[cfg(feature = "db")]
 const MAX_OVERFLOW: u32 = 4;
+#[cfg(feature = "db")]
 const POOL_TIMEOUT_S: u64 = 60;
 
+#[cfg(feature = "db")]
 /// `_get_engine()` / `_get_social_engine()`: a lazily connecting pool on a SQLAlchemy URI
 /// (`postgresql+psycopg2://` accepted). Every connection runs `SET statement_timeout` once, which
 /// is what db.py's per-checkout SET leaves on a pooled connection. `pool_pre_ping` is sqlx's
@@ -149,11 +177,13 @@ fn pool(uri: &str, size: u32) -> Result<PgPool> {
         .map_err(|_| Error::new("ArgumentError", "could not parse the database URI"))
 }
 
+#[cfg(feature = "db")]
 /// The GIS database pool (`GIS_DB_SQLALCHEMY_URI`).
 pub fn gis_pool(uri: &str) -> Result<PgPool> {
     pool(uri, POOL_SIZE)
 }
 
+#[cfg(feature = "db")]
 /// The app-database pool 6.3 and the mapping keys read through (`DB_SQLALCHEMY_URI`).
 pub fn social_pool(uri: &str) -> Result<PgPool> {
     pool(uri, SOCIAL_POOL_SIZE)
@@ -404,6 +434,7 @@ pub(crate) fn pg_literal(s: &str) -> Result<String> {
     Ok(format!("'{}'", s.replace('\'', "''")))
 }
 
+#[cfg(feature = "db")]
 fn decode_row(row: &PgRow, to_ref: Option<&CoordTransform>) -> Result<Feature> {
     let bad = |_| Error::new("DataError", "unexpected column type");
     let mut attrs = Vec::new();
@@ -451,6 +482,7 @@ fn to_reference() -> Result<CoordTransform> {
     CoordTransform::new(&src, &dst).map_err(gdal_err)
 }
 
+#[cfg(feature = "db")]
 /// A query failure as the original names it: the SQLAlchemy exception type only (its text can
 /// carry connection details, and `pipeline.safe` puts the text on the wire). SQLSTATE class 42
 /// (undefined table / column, syntax) is psycopg2's ProgrammingError.
@@ -479,6 +511,7 @@ fn db_err(e: sqlx::Error) -> Error {
     }
 }
 
+#[cfg(feature = "db")]
 /// `_load_intersecting(select_sql, aoi, clipped)`: rows of one SELECT that reads the `aoi` CTE.
 /// `clipped` geometries are already in REFERENCE_CRS (geopandas skips an exact-same `to_crs`);
 /// the others arrive in 4326 and are moved to REFERENCE_CRS.
@@ -505,6 +538,7 @@ pub async fn load_intersecting(
     rows.iter().map(|r| decode_row(r, ct.as_ref())).collect()
 }
 
+#[cfg(feature = "db")]
 /// `load_admin_intersecting` (public.adm_boundaries columns, clipped to the AOI in 54034).
 pub async fn load_admin_intersecting(gis: &PgPool, aoi: &Aoi) -> Result<Vec<Feature>> {
     let columns = if ADMIN_BOUNDARIES_TABLE.ends_with("adm_boundaries")
@@ -526,6 +560,7 @@ pub async fn load_admin_intersecting(gis: &PgPool, aoi: &Aoi) -> Result<Vec<Feat
     load_intersecting(gis, &sql, aoi, true).await
 }
 
+#[cfg(feature = "db")]
 /// `load_wdpa_intersecting`, columns renamed to the shapefile's (NAME, DESIG_ENG, IUCN_CAT,
 /// STATUS, REALM).
 pub async fn load_wdpa_intersecting(gis: &PgPool, aoi: &Aoi) -> Result<Vec<Feature>> {
@@ -548,6 +583,7 @@ pub async fn load_wdpa_intersecting(gis: &PgPool, aoi: &Aoi) -> Result<Vec<Featu
     Ok(rows)
 }
 
+#[cfg(feature = "db")]
 /// `load_kba_intersecting`, `intname`/`natname` renamed to `IntName`/`NatName`.
 pub async fn load_kba_intersecting(gis: &PgPool, aoi: &Aoi) -> Result<Vec<Feature>> {
     let sql = format!(
@@ -559,6 +595,7 @@ pub async fn load_kba_intersecting(gis: &PgPool, aoi: &Aoi) -> Result<Vec<Featur
     Ok(rows)
 }
 
+#[cfg(feature = "db")]
 /// `load_key_species_intersecting`: GBIF points inside the AOI, Darwin Core columns.
 pub async fn load_key_species_intersecting(gis: &PgPool, aoi: &Aoi) -> Result<Vec<Feature>> {
     let sql = format!(
@@ -571,6 +608,7 @@ pub async fn load_key_species_intersecting(gis: &PgPool, aoi: &Aoi) -> Result<Ve
     load_intersecting(gis, &sql, aoi, false).await
 }
 
+#[cfg(feature = "db")]
 /// `load_plants_intersecting`: GBIF plant points inside the AOI, ordered by OBJECTID_1.
 pub async fn load_plants_intersecting(gis: &PgPool, aoi: &Aoi) -> Result<Vec<Feature>> {
     let sql = format!(
@@ -591,6 +629,7 @@ fn rename(rows: &mut [Feature], map: &[(&str, &str)]) {
     }
 }
 
+#[cfg(feature = "db")]
 /// `load_statistical_area(aoi, table, column)`: the unit of `table` holding the largest share
 /// of the AOI, or None. `table`/`column` come from SOCIAL_LEVEL_SOURCES (constants).
 pub async fn load_statistical_area(
@@ -618,6 +657,7 @@ pub async fn load_statistical_area(
 /// One row of `load_social_rows`: (category, unit, value).
 pub type SocialRow = (Option<String>, Option<String>, f64);
 
+#[cfg(feature = "db")]
 /// `load_social_rows(iso3, table, level, area_name, where)`: `(year, [(category, unit, value)])`
 /// at the newest year that has the filtered rows. `filters`: Some(text) binds `= value`, None
 /// means `IS NULL`. Only `category` / `subgroup` may be filtered on.

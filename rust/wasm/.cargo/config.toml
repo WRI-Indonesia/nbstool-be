@@ -1,0 +1,24 @@
+# Disk guard (ADR-007): no debug info, no incremental cache.
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.release]
+debug = 0
+
+# One JS module (MODULARIZE) usable in a Web Worker and in node (the proof harness).
+# proj.db is embedded at /proj (03-wasm.sh passes --embed-file, the prefix path is per machine).
+[target.wasm32-unknown-emscripten]
+rustflags = [
+  "-C", "link-arg=-fwasm-exceptions",
+  "-C", "link-arg=-sDEFAULT_TO_CXX=1", # GDAL/PROJ/GEOS are C++: link libc++/libc++abi
+  "-C", "link-arg=-sMODULARIZE=1",
+  "-C", "link-arg=-sEXPORT_ES6=1", # import()-able from a module worker, Next and node
+  "-C", "link-arg=-sEXPORT_NAME=createNbsGeo",
+  "-C", "link-arg=-sENVIRONMENT=web,worker,node",
+  "-C", "link-arg=-sALLOW_MEMORY_GROWTH=1",
+  "-C", "link-arg=-sMAXIMUM_MEMORY=4GB",
+  "-C", "link-arg=-sSTACK_SIZE=4MB",
+  "-C", "link-arg=-sEXPORTED_FUNCTIONS=_main,_malloc,_free,_nbs_land_cover,_nbs_free,_nbs_stream_open,_nbs_stream_next,_nbs_stream_close,_nbs_last_error,_nbs_pathway,_nbs_upload,_nbs_polygon",
+  "-C", "link-arg=-sEXPORTED_RUNTIME_METHODS=FS,ENV,HEAPU8,UTF8ToString,stringToNewUTF8,ccall",
+]

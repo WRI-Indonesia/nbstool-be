@@ -302,6 +302,8 @@ type Shared = std::sync::Arc<(std::sync::Mutex<PoolState>, std::sync::Condvar)>;
 pub struct PoolViews {
     shared: Shared,
     emit: std::vec::IntoIter<usize>,
+    #[cfg(target_os = "emscripten")]
+    jobs: std::sync::Arc<Vec<Job>>,
 }
 
 impl Iterator for PoolViews {
@@ -316,7 +318,19 @@ impl Iterator for PoolViews {
                 drop(g);
                 return Some((pair.1.clone(), error_status(&pair.0)));
             }
-            g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
+            // no threads in the browser: run the jobs in order, here, until this one has landed
+            // (a job's dependencies come before it, so none of them waits)
+            #[cfg(target_os = "emscripten")]
+            {
+                let _ = cv;
+                drop(g);
+                run_one(&self.shared, &self.jobs);
+                g = lock.lock().unwrap_or_else(|e| e.into_inner());
+            }
+            #[cfg(not(target_os = "emscripten"))]
+            {
+                g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
+            }
         }
     }
 }
@@ -343,54 +357,58 @@ pub fn run_pool(jobs: Vec<Job>, emit: Vec<usize>, workers: usize) -> PoolViews {
         std::sync::Condvar::new(),
     ));
     let jobs = std::sync::Arc::new(jobs);
+    #[cfg(not(target_os = "emscripten"))]
     for _ in 0..workers.min(n).max(1) {
         let (shared, jobs) = (shared.clone(), jobs.clone());
-        std::thread::spawn(move || {
-            let (lock, cv) = &*shared;
-            loop {
-                let (i, deps) = {
-                    let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
-                    if g.cancelled || g.next >= jobs.len() {
-                        return;
-                    }
-                    let i = g.next;
-                    g.next += 1;
-                    // wait on the worker for every dependency's result
-                    loop {
-                        if g.cancelled {
-                            return;
-                        }
-                        let ready: Option<Vec<std::sync::Arc<Pair>>> =
-                            jobs[i].deps.iter().map(|d| g.done[*d].clone()).collect();
-                        if let Some(r) = ready {
-                            break (i, r);
-                        }
-                        g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
-                    }
-                };
-                let job = &jobs[i];
-                let dep_refs: Vec<&Pair> = deps.iter().map(|d| d.as_ref()).collect();
-                let r =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (job.run)(&dep_refs)))
-                        .unwrap_or_else(|_| {
-                            Err(Error::new("PanicException", "component panicked"))
-                        });
-                let out = if job.deps.is_empty() {
-                    safe(&job.name, r)
-                } else {
-                    let dep_results: Vec<&Value> = deps.iter().map(|d| &d.0).collect();
-                    after(&job.name, r, &dep_results)
-                };
-                lock.lock().unwrap_or_else(|e| e.into_inner()).done[i] =
-                    Some(std::sync::Arc::new(out));
-                cv.notify_all();
-            }
-        });
+        std::thread::spawn(move || while run_one(&shared, &jobs) {});
     }
+    #[cfg(target_os = "emscripten")]
+    let _ = workers;
     PoolViews {
         shared,
         emit: emit.into_iter(),
+        #[cfg(target_os = "emscripten")]
+        jobs,
     }
+}
+
+/// One worker step: take the next job, wait for its dependencies, run it. False when no job is
+/// left or the run was cancelled.
+fn run_one(shared: &Shared, jobs: &[Job]) -> bool {
+    let (lock, cv) = &**shared;
+    let (i, deps) = {
+        let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if g.cancelled || g.next >= jobs.len() {
+            return false;
+        }
+        let i = g.next;
+        g.next += 1;
+        // wait on the worker for every dependency's result
+        loop {
+            if g.cancelled {
+                return false;
+            }
+            let ready: Option<Vec<std::sync::Arc<Pair>>> =
+                jobs[i].deps.iter().map(|d| g.done[*d].clone()).collect();
+            if let Some(r) = ready {
+                break (i, r);
+            }
+            g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
+        }
+    };
+    let job = &jobs[i];
+    let dep_refs: Vec<&Pair> = deps.iter().map(|d| d.as_ref()).collect();
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (job.run)(&dep_refs)))
+        .unwrap_or_else(|_| Err(Error::new("PanicException", "component panicked")));
+    let out = if job.deps.is_empty() {
+        safe(&job.name, r)
+    } else {
+        let dep_results: Vec<&Value> = deps.iter().map(|d| &d.0).collect();
+        after(&job.name, r, &dep_results)
+    };
+    lock.lock().unwrap_or_else(|e| e.into_inner()).done[i] = Some(std::sync::Arc::new(out));
+    cv.notify_all();
+    true
 }
 
 // ---- json.dumps(data) with the default arguments ----

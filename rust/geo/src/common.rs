@@ -11,6 +11,7 @@ use gdal::vector::Geometry;
 use gdal::{Dataset, Metadata};
 use gdal_sys::{GDALResampleAlg, OGRwkbGeometryType};
 use serde_json::{Value, json};
+#[cfg(feature = "db")]
 use sqlx::PgPool;
 
 use crate::affine::{Affine, from_bounds};
@@ -42,6 +43,7 @@ pub struct Aoi {
     pub source_crs: String,
 }
 
+#[cfg(feature = "db")]
 /// `prepare_aoi_from_session`: the session polygon, as `Polygons.get_geometry` reads it.
 pub async fn prepare_aoi_from_session(app_db: &PgPool, session_id: &str) -> Result<Aoi> {
     // find_by_session_id(...).first() then get_geometry(...).first(): the same row, unordered.

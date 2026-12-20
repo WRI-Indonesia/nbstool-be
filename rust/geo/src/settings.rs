@@ -5,12 +5,12 @@
 //! reach: one query per request, a changed row is seen by the next request. A missing V3_BUCKET
 //! row raises at the first `layer_path`, as `get_setting` does, not at load.
 
+#[cfg(feature = "db")]
 use sqlx::PgPool;
 
-use crate::config::{
-    AOH_MAX_WORKERS, AOH_MAX_WORKERS_SETTING, AOH_RASTER_ROOT, AOH_RASTER_ROOT_SETTING,
-    V3_BUCKET_SETTING,
-};
+use crate::config::{AOH_MAX_WORKERS, AOH_RASTER_ROOT, V3_BUCKET_SETTING};
+#[cfg(feature = "db")]
+use crate::config::{AOH_MAX_WORKERS_SETTING, AOH_RASTER_ROOT_SETTING};
 use crate::{Error, Result};
 
 const SETTINGS_TABLE: &str = "tbl_master_settings";
@@ -23,6 +23,7 @@ pub struct Settings {
 }
 
 impl Settings {
+    #[cfg(feature = "db")]
     /// Both rows from the application database (DB_SQLALCHEMY_URI's database).
     pub async fn load(app_db: &PgPool) -> Result<Self> {
         Ok(Self {
@@ -97,6 +98,7 @@ impl Settings {
     }
 }
 
+#[cfg(feature = "db")]
 /// One row by name; an absent row or an empty value is `None` (Python: `not row[0]`).
 async fn fetch(db: &PgPool, name: &str) -> Result<Option<String>> {
     // simple protocol with the name inlined as psycopg2 would (crate::db::pg_literal)
@@ -127,6 +129,7 @@ pub fn gdal_path(path: &str) -> String {
     }
 }
 
+#[cfg(feature = "db")]
 /// A pool on the database a SQLAlchemy URI names (`postgresql+psycopg2://` is accepted). The URI
 /// is never logged; a parse failure reports only that it failed.
 pub fn pool_from_uri(uri: &str) -> Result<PgPool> {

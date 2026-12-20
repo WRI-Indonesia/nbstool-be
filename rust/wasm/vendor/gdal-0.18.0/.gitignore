@@ -1,0 +1,11 @@
+/target
+/.vscode
+/gdal-sys/target
+/.idea
+/3rd
+/fixtures/*.aux.xml
+
+# gtags
+GPATH
+GTAGS
+GRTAGS

@@ -6,6 +6,7 @@
 //! ANSWER (`missing`, zero-filled shape), not a retryable crash (`_guard` / `_uncovered`).
 
 use std::sync::Arc;
+#[cfg(not(target_os = "emscripten"))]
 use std::thread::JoinHandle;
 
 use serde_json::{Map, Value, json};
@@ -368,7 +369,15 @@ fn land_degradation_tab(settings: &Settings, aoi: &Aoi) -> Result<(Value, Value)
         zero.clone(),
     ) {
         Ok((raw, covered)) => (raw, covered, true),
-        Err(e) if e.kind == "RasterioIOError" && e.message.contains("404") => (zero, true, false),
+        // in the browser a missing bucket object is a missing FS file (ENOENT), not an HTTP 404
+        Err(e)
+            if e.kind == "RasterioIOError"
+                && (e.message.contains("404")
+                    || cfg!(target_os = "emscripten")
+                        && e.message.contains("No such file or directory")) =>
+        {
+            (zero, true, false)
+        }
         Err(e) => return Err(e),
     };
     let classes: Vec<Value> = raw["table"]
@@ -444,7 +453,7 @@ pub fn stream_threat(
     aoi: Arc<Aoi>,
     wanted: Option<&[String]>,
     retry_url: Option<crate::pipeline::RetryUrl>,
-) -> Result<Stream<impl Iterator<Item = (Value, Option<Value>)>>> {
+) -> Result<Stream<impl Iterator<Item = (Value, Option<Value>)> + use<>>> {
     let running: Vec<&'static str> = SECTIONS
         .iter()
         .copied()
@@ -465,6 +474,7 @@ pub fn stream_threat(
             p
         }
     };
+    #[cfg(not(target_os = "emscripten"))]
     let handles: Vec<(&'static str, JoinHandle<(Value, Value)>)> = running
         .iter()
         .map(|&name| {
@@ -475,8 +485,25 @@ pub fn stream_threat(
             )
         })
         .collect();
+    // no threads in the browser: each section runs when its line is pulled
+    #[cfg(target_os = "emscripten")]
+    let handles: Vec<(&'static str, _)> = running
+        .iter()
+        .map(|&name| {
+            let (s, k, a) = (settings.clone(), keys.clone(), aoi.clone());
+            (name, move || {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run_section(name, &s, &k, &a)
+                }))
+            })
+        })
+        .collect();
     let views = handles.into_iter().map(|(name, h)| {
-        let (results, view) = h.join().unwrap_or_else(|_| {
+        #[cfg(not(target_os = "emscripten"))]
+        let joined = h.join();
+        #[cfg(target_os = "emscripten")]
+        let joined = h();
+        let (results, view) = joined.unwrap_or_else(|_| {
             safe(
                 name,
                 Err(crate::Error::new("PanicException", "section panicked")),

@@ -1,0 +1,21 @@
+[package]
+name = "nbstool-wasm"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Browser build (wasm32-unknown-emscripten) of the v3 analyzer: nbstool-geo without its database seam"
+
+[dependencies]
+nbstool-geo = { path = "../geo", default-features = false }
+nbstool-vector = { path = "../vector" }
+gdal = "0.18"
+# no prebuilt gdal-sys bindings exist for wasm32: generate them against the emscripten sysroot
+gdal-sys = { version = "0.11", features = ["bindgen"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+
+[workspace]
+
+# gdal 0.18.0 with one fix for 32-bit targets: GDALMDArrayRead/Write take `*const GPtrDiff_t`
+# (i32 on wasm32), the crate declares the null buffer_stride as `*const i64` (mdarray.rs:154, 303).
+[patch.crates-io]
+gdal = { path = "vendor/gdal-0.18.0" }
