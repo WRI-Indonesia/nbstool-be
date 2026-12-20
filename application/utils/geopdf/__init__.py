@@ -10,6 +10,8 @@ import shutil
 
 import geopandas as gpd
 import matplotlib, matplotlib.pyplot as plt, contextily as cx
+# OSM answers contextily's default random UA with a 200 "Access blocked" tile; it wants an identifying one
+cx.tile.USER_AGENT = "nbstool-be/1.0 (project map figures)"
 from matplotlib_scalebar.scalebar import ScaleBar
 from geo_northarrow import add_north_arrow
 from mpl_toolkits.axes_grid1.inset_locator import inset_axes

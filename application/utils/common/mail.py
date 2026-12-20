@@ -12,7 +12,7 @@ api_instance = sib_api_v3_sdk.TransactionalEmailsApi(sib_api_v3_sdk.ApiClient(co
 
 class BaseMail():
     def __init__(self, to, subject='No Reply', template='base.html', data={}):
-        self.sender = {"name":"SCeNe Coalition","email":"info@scenecoalition.com"}
+        self.sender = {"name":"SCeNe Coalition","email":"nbstool@scenecoalition.org"}
         self.to = to
         self.subject = subject
         self.template = template

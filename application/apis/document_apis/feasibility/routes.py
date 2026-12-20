@@ -21,6 +21,7 @@ from ....utils.common import app_exception_handler, success_handler
 from ...geo_apis.utils import GeoLogic
 
 from ....utils.document_generator import generate_document
+from ....utils.geos.current_condition import construct_project_area_map
 
 from .. import gcs
 
@@ -55,6 +56,13 @@ def documents_feasibility_template():
             g_var.__description_data__['section'] = str(sections)
 
         data = GeoLogic.get_template_data(session_id, sections)
+
+        # redraw the area map: maps stored while OSM blocked us show "Access blocked"
+        if data.get('tpl_section_2'):
+            try:
+                construct_project_area_map(session_id, GeoLogic.construct_polygon(session_id)[1])
+            except Exception as e:
+                current_app.logger.info('feasibility: map redraw failed, using stored map: {}'.format(str(e)))
 
         # tasks = feasibility_template_task.delay(session_id, data)
         generate_document(session_id, data)

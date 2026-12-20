@@ -21,6 +21,8 @@ from .country_specific.malaysia import Social as malaysia_social
 
 # libraries -begin-
 import os, shutil, pathlib, json, math, rasterio, geopandas as gpd, numpy as np, string, matplotlib, matplotlib.pyplot as plt, contextily as cx, pyproj, zipfile
+# OSM answers contextily's default random UA with a 200 "Access blocked" tile; it wants an identifying one
+cx.tile.USER_AGENT = "nbstool-be/1.0 (project map figures)"
 matplotlib.use('agg')
 
 from http import HTTPStatus
