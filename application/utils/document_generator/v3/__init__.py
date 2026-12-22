@@ -14,7 +14,7 @@ import os
 from datetime import datetime
 
 from docx.shared import Mm
-from docxtpl import DocxTemplate, InlineImage
+from docform import DocxTemplate, InlineImage
 
 from ...cloud_storage import CloudStorage
 from ...geos.v3.common import load_wildlife_table, prepare_aoi_from_session
