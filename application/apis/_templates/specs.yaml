@@ -3626,7 +3626,9 @@ paths:
         "500":
           $ref: "#/components/responses/Internal Server Error"
       parameters: []
-      description: submit a project document for incubator review; uploads to Drive and notifies reviewers via email
+      description: submit a project for incubator review; uploads its latest feasibility document to Drive and emails
+        reviewers the link with a summary of the project. 400 when no feasibility document has been generated yet or
+        the caller does not own the project
       operationId: submitForReview
       requestBody:
         content:
@@ -3634,9 +3636,9 @@ paths:
             schema:
               type: object
               required:
-                - document_id
+                - project_id
               properties:
-                document_id:
+                project_id:
                   type: string
                   examples:
                     - d1234567-89ab-cdef-0123-456789abcdef

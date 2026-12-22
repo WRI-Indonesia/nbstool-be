@@ -707,6 +707,122 @@ async fn detail_inner(req: &Req) -> Result<Response, Fail> {
     ))
 }
 
+// ---- POST /incubators/review: the email's analysis lines ----
+
+/// `_review_facts(analyzer, session_id)` of `incubator_apis/routes.py`: display text, `-` when not
+/// known yet. The columns are null when there is no analyzer row.
+pub(crate) fn review_facts(
+    site_json: &Value,
+    benefit_json: &Value,
+    eligibility_json: &Value,
+    polygon_area: Option<f64>,
+) -> PyResult<Map<String, Value>> {
+    use nbstool_doccontext::py_str;
+    use nbstool_geo::py::fmt_grouped;
+
+    let site = or_dict(site_json);
+    let benefit = or_dict(benefit_json);
+    let selections = or_dict(get(or_dict(get(benefit, "assumptions")?), "selections")?);
+    let pathway = pathway_json(eligibility_json);
+    let lower = |v: &Value| v.as_str().unwrap_or_default().to_lowercase();
+
+    // toggled pathways only; an empty id list means all of them
+    let mut activities = vec![];
+    for card in iter_or_empty(get(pathway, "ecosystems")?)? {
+        let chosen = or_dict(get(selections, &lower(get(&card, "label")?))?);
+        let ids: Vec<String> = iter_or_empty(get(chosen, "activities")?)?
+            .iter()
+            .map(py_str)
+            .collect();
+        for intervention in iter_or_empty(get(&card, "interventions")?)? {
+            if !truthy(get(chosen, &lower(get(&intervention, "intervention")?))?) {
+                continue;
+            }
+            for a in iter_or_empty(get(&intervention, "activities")?)? {
+                if ids.is_empty() || ids.contains(&py_str(get(&a, "activity_id")?)) {
+                    activities.push(get(&a, "activity")?.clone());
+                }
+            }
+        }
+    }
+    for a in nbstool_doccontext::wildlife_actions(pathway, selections)? {
+        if a["selected"] == json!(true) {
+            let sentence = &a["conservation_activity"];
+            activities.push(
+                if truthy(sentence) {
+                    sentence
+                } else {
+                    &a["conservation_action"]
+                }
+                .clone(),
+            );
+        }
+    }
+    // `_sentences`: distinct, trailing full stops dropped
+    let mut sentences: Vec<String> = vec![];
+    for a in activities.iter().filter(|a| truthy(a)) {
+        let sentence = py_str(a).trim().trim_end_matches('.').to_string();
+        if !sentences.contains(&sentence) {
+            sentences.push(sentence);
+        }
+    }
+
+    let mut location = vec![];
+    for level in ["district", "province", "country"] {
+        let name = get(site, level)?;
+        if truthy(name) {
+            location.push(py_str(name));
+        }
+    }
+    let ecosystems: Vec<String> =
+        iter_or_empty(&project_ecosystems(benefit_json, eligibility_json)?)?
+            .iter()
+            .map(|e| py_str(&e["name"]))
+            .filter(|name| !name.is_empty())
+            .collect();
+    let area = get(pathway, "project_area_ha")?.as_f64().or(polygon_area);
+
+    let net = or_dict(get(benefit, "net_errs")?);
+    let (mut net_errs, mut crediting) = (String::new(), String::new());
+    if get(net, "applicable")? == &json!(false) {
+        net_errs = "Not applicable".into();
+        crediting = net_errs.clone();
+    }
+    if !get(net, "net_tco2e")?.is_null() {
+        let number = |key: &str| net[key].as_f64().ok_or_else(|| format!("'{key}'"));
+        let years = number("duration_years")?;
+        net_errs = format!(
+            "{} tCO2e over {years} years ({} tCO2e per year)",
+            fmt_grouped(number("net_tco2e")?, 0),
+            fmt_grouped(number("annual_mean_tco2e")?, 0),
+        );
+        crediting = format!(
+            "{} ({years} years)",
+            if years > 25.0 { "Yes" } else { "No" }
+        );
+    }
+
+    Ok([
+        ("location", location.join(", ")),
+        ("ecosystems", ecosystems.join(", ")),
+        (
+            "area",
+            area.map_or(String::new(), |a| format!("{} ha", fmt_grouped(a, 2))),
+        ),
+        ("activities", sentences.join("; ")),
+        ("net_errs", net_errs),
+        ("crediting", crediting),
+    ]
+    .into_iter()
+    .map(|(k, v)| {
+        (
+            k.to_string(),
+            json!(if v.is_empty() { "-".into() } else { v }),
+        )
+    })
+    .collect())
+}
+
 // ---- GET /projects/documents ----
 
 /// `GET /projects/documents`
@@ -818,6 +934,45 @@ pub async fn boundary_map(req: Req) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The review email against `proof/review_facts.py` (the Python function and Flask's render).
+    #[test]
+    fn review_facts_match_the_python() {
+        for line in include_str!("../../app-cases/proof/review_facts.expected.jsonl").lines() {
+            let case: Value = serde_json::from_str(line).unwrap();
+            let facts = review_facts(
+                &case["site"],
+                &case["benefit"],
+                &case["pathway"],
+                case["area"].as_f64(),
+            );
+            let Some(want) = case.get("facts") else {
+                assert!(facts.is_err(), "python: {}", case["err"]);
+                continue;
+            };
+            let facts = facts.unwrap();
+            assert_eq!(json!(facts), *want);
+            let e = crate::users_write::escape_html;
+            let mut project: Map<String, Value> = facts
+                .iter()
+                .map(|(k, v)| (k.clone(), json!(e(v.as_str().unwrap()))))
+                .collect();
+            project.insert("name".into(), json!(e("<P>")));
+            let html = minijinja::Environment::new()
+                .render_str(
+                    include_str!(
+                        "../../../application/apis/mail_apis/templates/document_review_incubator.html"
+                    ),
+                    json!({ "data": {
+                        "user": { "name": e("O'Neil"), "email": "a@b.c", "organization_name": e("R&D") },
+                        "document_link": e("https://drive.google.com/x?a=1&b=2"),
+                        "project": project,
+                    }}),
+                )
+                .unwrap();
+            assert_eq!(json!(html.replace("\r\n", "\n")), case["html"]);
+        }
+    }
 
     #[test]
     fn hmac_matches_rfc4231_case_2() {

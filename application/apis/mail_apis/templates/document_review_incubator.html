@@ -3,16 +3,19 @@
         <p>Dear NbS Incubator Workstream Members,</p>
         <br />
         <p>We have received a request from an NbS Tool user to review their generated project document.</p>
-        <p>Below are the details of the user and the document:</p>
-        <ul>
-            <li><strong>Organization Name:</strong> {{ data.user.organization_name }}</li>
-            <li><strong>Organization Type:</strong> {{ data.organization_type.name }}</li>
-            <li><strong>Organization Address:</strong> {{ data.user.address }}</li>
-            <li><strong>Organization Country:</strong> {{ data.user.country }}</li>
-            <li><strong>PIC Name:</strong> {{ data.user.name }}</li>
-            <li><strong>PIC Phone Number:</strong> {{ data.user.phone }}</li>
-        </ul>
-        <p>The user's project document can be accessed via the following link to a secured Google Drive folder: <a href="{{ data.document_link }}">{{ data.document_link }}</a></p>
+        <p>Below are the details of the project:</p>
+        <ol>
+            <li><strong>Project Name:</strong> {{ data.project.name }}</li>
+            <li><strong>Organisation Name:</strong> {{ data.user.organization_name }}</li>
+            <li><strong>Submitted By:</strong> {{ data.user.name }} ({{ data.user.email }})</li>
+            <li><strong>Project Location:</strong> {{ data.project.location }}</li>
+            <li><strong>Ecosystem Type:</strong> {{ data.project.ecosystems }}</li>
+            <li><strong>Project Area:</strong> {{ data.project.area }}</li>
+            <li><strong>Proposed NbS Activities:</strong> {{ data.project.activities }}</li>
+            <li><strong>Estimated Net Emissions Reduction and Removals (Net ERRs):</strong> {{ data.project.net_errs }}</li>
+            <li><strong>Project Link:</strong> <a href="{{ data.document_link }}">{{ data.document_link }}</a></li>
+            <li><strong>Crediting Period Over 25 Years:</strong> {{ data.project.crediting }}</li>
+        </ol>
         <p>We kindly ask you to review the document and provide your input and advice. Your feedback is crucial in helping them refine and improve their project.</p>
         <p>Thank you for your cooperation and support.</p>
         <br />

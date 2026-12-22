@@ -542,48 +542,48 @@ async fn incubator_review_inner(
         return Err(app("please provide json data"));
     }
     let data = body_json(req)?;
-    let document_id = get(&data, "document_id")?;
-    if !truthy(document_id) {
-        return Err(app("please provide document id"));
+    let project_id = get(&data, "project_id")?;
+    if !truthy(project_id) {
+        return Err(app("please provide project id"));
     }
-    let Value::String(document_id) = document_id else {
+    let Value::String(project_id) = project_id else {
         // shortcut: psycopg2 would send a number/bool/list and Postgres fail on its own terms
         return Err(Fail::Py(format!(
-            "a {} document id is not ported",
-            py_type(document_id)
+            "a {} project id is not ported",
+            py_type(project_id)
         )));
     };
     let mut conn = ctx().await.app.acquire().await?;
-    #[expect(clippy::type_complexity, reason = "the tuple mirrors the SELECT's columns one to one")]
-    let document: Option<(Option<String>, Option<String>, Option<String>, Option<String>)> = crate::pq::query_as(
-        "SELECT project_id, document_name, document_type, client_name FROM \"DocumentList\" WHERE document_id = $1 LIMIT 1",
+    let owner: Option<(Option<i32>, Option<String>)> = crate::pq::query_as(
+        "SELECT user_id, project_name FROM tbl_user_sessions \
+         WHERE session_id = $1 AND is_active = 1 LIMIT 1",
     )
-    .bind(document_id)
+    .bind(project_id)
     .fetch_optional(&mut *conn)
     .await?;
-    let Some((Some(project_id), document_name, document_type, client_name)) = document else {
-        return Err(app("invalid document id: document not found"));
+    let Some((owner, project_name)) = owner else {
+        return Err(app("invalid project id: project not found"));
     };
-    let owner: Option<Option<i32>> = crate::pq::query_scalar(
-        "SELECT user_id FROM tbl_user_sessions WHERE session_id = $1 LIMIT 1",
+    if owner != Some(user.id) {
+        return Err(app(
+            "sorry, you dont have permission to submit this project for incubators",
+        ));
+    }
+    let project_name = project_name
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "-".into());
+    *log_session = Some(project_id.clone());
+
+    let document: Option<(Option<String>, Option<String>)> = crate::pq::query_as(
+        "SELECT document_name, client_name FROM \"DocumentList\" WHERE project_id = $1 \
+         AND document_type = 'FeasibilityV3' AND is_active = 1 ORDER BY created_at DESC LIMIT 1",
     )
-    .bind(&project_id)
+    .bind(project_id)
     .fetch_optional(&mut *conn)
     .await?;
-    match owner {
-        None => {
-            return Err(app(
-                "sorry, you dont have permission to submit this document for incubators (1)",
-            ));
-        }
-        Some(owner) if owner != Some(user.id) => {
-            return Err(app(
-                "sorry, you dont have permission to submit this document for incubators (2)",
-            ));
-        }
-        Some(_) => {}
-    }
-    *log_session = Some(project_id);
+    let Some((document_name, client_name)) = document else {
+        return Err(app("please generate the feasibility document first"));
+    };
 
     let organization_type: Option<Option<String>> =
         crate::pq::query_scalar("SELECT name FROM tbl_organization_types WHERE id = $1 LIMIT 1")
@@ -611,13 +611,36 @@ async fn incubator_review_inner(
             .ok_or_else(|| Fail::Py(format!("incubator review: {what} invalid or not found")))
     };
     let email_list = setting("INCUBATOR_EMAIL_LIST", "incubator email list").await?;
-    let filename = py_str_or_none(&document_name);
-    let filepath = if document_type.as_deref() == Some("CCB") {
-        format!("generated-file/docx-ccb/{filename}")
-    } else {
-        format!("generated-file/docx/{filename}")
-    };
+    let analyzer: Option<(Option<Value>, Option<Value>, Option<Value>)> = crate::pq::query_as(
+        "SELECT site_information_json, benefit_json, intervention_eligibility_json \
+         FROM \"DataAnalyzer\" WHERE session_id = $1 LIMIT 1",
+    )
+    .bind(project_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let (site, benefit, eligibility) = analyzer.unwrap_or_default();
+    let polygon_area: Option<Option<f64>> = crate::pq::query_scalar(
+        "SELECT project_area_size::float8 FROM polygons WHERE session_id = $1 LIMIT 1",
+    )
+    .bind(project_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let mut project = crate::projects::review_facts(
+        &site.unwrap_or_default(),
+        &benefit.unwrap_or_default(),
+        &eligibility.unwrap_or_default(),
+        polygon_area.flatten(),
+    )
+    .map_err(Fail::Py)?;
+    project.insert("name".into(), json!(project_name));
+
+    let filepath = format!("generated-file/docx-v3/{}", py_str_or_none(&document_name));
     crate::gcs::download(&filepath).await;
+    if !std::fs::metadata(&filepath).is_ok_and(|m| m.len() > 0) {
+        return Err(app(
+            "we are still generating your file, please wait a minute",
+        ));
+    }
     let drive_id = setting("INCUBATOR_DRIVE_ID", "incubator drive id").await?;
     let folder_name = format!(
         "[{}] {} Document's",
@@ -664,6 +687,10 @@ async fn incubator_review_inner(
         },
         "document_link": e(&link),
         "organization_type": { "name": e(&py_str_or_none(&organization_type)) },
+        "project": project
+            .iter()
+            .map(|(k, v)| (k.clone(), json!(e(&py_str(v)))))
+            .collect::<Map<_, _>>(),
     });
     crate::users_write::mail(
         &email_list,
