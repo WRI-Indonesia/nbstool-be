@@ -28,6 +28,42 @@ drive = CloudDrive()
 gcs = CloudStorage()
 pubsub = CloudPubSub()
 
+# "Are carbon rights secured to the land for more than 25 years?" (fe-v2 send-incubator-modal values)
+CARBON_RIGHTS = ('secured', 'not_secured', 'in_process')
+
+REVIEW_PROCESSING_WINDOW = timedelta(minutes=30)  # a review takes minutes; older requests with no outcome were lost
+
+
+def incubator_review_statuses(session_ids):
+    """`{session_id: {'status', 'requested_at'}}` from the request and worker-outcome log rows, one
+    query for any number of projects. status: None (can submit), 'processing' (requested, no outcome
+    yet), 'submitted' (the worker sent it), 'failed' (the last review failed; can submit again)."""
+    rows = db.session.execute(db.text('''
+        select session_id,
+            bool_or(activity_type_code = 'post_incubator_review_task' and log_type_code = 'LOG_SUCCESS') as sent,
+            max(created_at) filter (where activity_type_code = 'post_incubator_review' and log_type_code = 'LOG_SUCCESS') as requested_at,
+            max(created_at) filter (where activity_type_code = 'post_incubator_review_task') as outcome_at
+        from tbl_logger_logs
+        where session_id = any(:session_ids) and activity_type_code in ('post_incubator_review', 'post_incubator_review_task')
+        group by session_id
+    '''), {'session_ids': list(session_ids)}).all()
+    statuses = {session_id: {'status': None, 'requested_at': None} for session_id in session_ids}
+    now = get_date()
+    for row in rows:
+        pending = row.requested_at and (not row.outcome_at or row.requested_at > row.outcome_at)
+        if row.sent:
+            status = 'submitted'
+        elif pending and now - row.requested_at < REVIEW_PROCESSING_WINDOW:
+            status = 'processing'
+        elif row.outcome_at:
+            status = 'failed'
+        else:
+            status = None  # only requests that never got an outcome: lost or from the old v2 flow
+        statuses[row.session_id] = {'status': status,
+                                    'requested_at': row.requested_at.isoformat() if status and row.requested_at else None}
+    return statuses
+
+
 @incubator_apis_blueprint.route('/review', methods=['POST'])
 @cross_origin()
 def post_incubator_review():
@@ -54,7 +90,11 @@ def post_incubator_review():
 
         if not document_id:
             raise AppMessageException('please provide document id')
-        
+
+        carbon_rights = data.get('carbon_rights')
+        if carbon_rights not in CARBON_RIGHTS:
+            raise AppMessageException('please provide carbon_rights: {}'.format(', '.join(CARBON_RIGHTS)))
+
         known_document = DocumentList.query.filter_by(document_id=document_id).first()
         if not known_document:
             raise AppMessageException('invalid document id: document not found')
@@ -66,7 +106,14 @@ def post_incubator_review():
             raise AppMessageException('sorry, you dont have permission to submit this document for incubators (2)')
         
         g_var.__session_id__ = known_document.project_id
-        
+
+        # one review per project; a failed one may be submitted again
+        status = incubator_review_statuses([known_document.project_id])[known_document.project_id]['status']
+        if status == 'submitted':
+            raise AppMessageException('this project has already been submitted for incubator review')
+        if status == 'processing':
+            raise AppMessageException('this project is being submitted for incubator review, please check your email in a few minutes')
+
         # the v3 incubator worker (jobs/incubator_worker.py on main) builds the v3 feasibility docx,
         # uploads it to Drive and sends both emails; this route only queues the request
         INCUBATOR_PUBSUB_TOPIC = Settings.find_by_name(name='INCUBATOR_PUBSUB_TOPIC')
@@ -79,6 +126,7 @@ def post_incubator_review():
         message = {
             'session_id': known_document.project_id,
             'document_id': document_id,
+            'carbon_rights': carbon_rights,
             'requested_at': get_date().isoformat(),
         }
         message_id = pubsub.publish(INCUBATOR_PUBSUB_TOPIC, message, event='incubator_review', session_id=known_document.project_id)

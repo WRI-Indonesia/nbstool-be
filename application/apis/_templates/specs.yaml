@@ -1958,7 +1958,7 @@ paths:
         "500":
           $ref: "#/components/responses/Internal Server Error"
       parameters: []
-      description: submit a project document for incubator review; validates ownership and queues the request. A v3 feasibility document is then generated in the background, shared with the incubators and both parties are emailed within a few minutes.
+      description: submit a project document for incubator review; validates ownership and queues the request. A v3 feasibility document is then generated in the background, shared with the incubators and both parties are emailed within a few minutes. One review per project - 400 when the project was already submitted or a request is still being processed; a failed review can be submitted again (see incubator_review on the project list and details).
       operationId: submitForReview
       requestBody:
         content:
@@ -1967,11 +1967,21 @@ paths:
               type: object
               required:
                 - document_id
+                - carbon_rights
               properties:
                 document_id:
                   type: string
                   examples:
                     - d1234567-89ab-cdef-0123-456789abcdef
+                carbon_rights:
+                  type: string
+                  enum:
+                    - secured
+                    - not_secured
+                    - in_process
+                  description: "answer to \"Are carbon rights secured to the land for more than 25 years?\": secured = Secured, not_secured = Not secured, in_process = In the process of securing; shown as item 10 of the incubator email"
+                  examples:
+                    - secured
         required: true
 
   /incubators/review/v3:
@@ -2287,6 +2297,7 @@ components:
         - aoi_country
         - aoi_province
         - aoi_area
+        - incubator_review
       properties:
         project_id:
           type: string
@@ -2308,6 +2319,8 @@ components:
           type: number
           examples:
             - 22.55
+        incubator_review:
+          $ref: "#/components/schemas/IncubatorReview"
       description: project list item
     ProjectDetails:
       type: object
@@ -2320,6 +2333,7 @@ components:
         - intervention_type
         - estimated_unplanned_deforestation
         - restoration_target
+        - incubator_review
       properties:
         polygon:
           $ref: "#/components/schemas/Geometry"
@@ -2351,7 +2365,36 @@ components:
             - 5.5
         restoration_target:
           type: object
+        incubator_review:
+          $ref: "#/components/schemas/IncubatorReview"
       description: detailed project information
+    IncubatorReview:
+      type: object
+      required:
+        - status
+        - requested_at
+      properties:
+        status:
+          type:
+            - string
+            - "null"
+          enum:
+            - processing
+            - submitted
+            - failed
+            - null
+          description: "null = can be submitted; processing = request received, the email follows in a few minutes; submitted = sent to the incubators, cannot be submitted again; failed = the last review failed, can be submitted again"
+          examples:
+            - submitted
+        requested_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+          description: when the latest review was requested (UTC), null when status is null
+          examples:
+            - "2027-01-01T07:58:12"
+      description: incubator review state of a project
     Document:
       type: object
       required:

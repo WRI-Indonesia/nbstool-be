@@ -23,6 +23,7 @@ from ...utils.geos.current_condition import process_get_data_analyzer
 from ...utils.document_generator import generate_document_form
 
 from ..geo_apis.utils import GeoLogic
+from ..incubator_apis.routes import incubator_review_statuses
 
 
 # legacy: /nbsapi/project-management/bind-project [POST]
@@ -238,7 +239,8 @@ def projects_list():
         if not known_organization:
             known_organization = Organization()
 
-        known_project_list = UserSessions.query.filter_by(user_id=current_user.id, is_active=1, is_project=True).filter(UserSessions.analyzer_version.is_(None)).order_by(db.desc(UserSessions.created_at))
+        known_project_list = UserSessions.query.filter_by(user_id=current_user.id, is_active=1, is_project=True).filter(UserSessions.analyzer_version.is_(None)).order_by(db.desc(UserSessions.created_at)).all()
+        review_statuses = incubator_review_statuses([project.session_id for project in known_project_list])
 
         items = []
         for project in known_project_list:
@@ -250,6 +252,7 @@ def projects_list():
                 'aoi_country': known_data_analyzer.site_information.get('administrative_boundaries').get('country'),
                 'aoi_province': known_data_analyzer.site_information.get('administrative_boundaries').get('province'),
                 'aoi_area': known_data_analyzer.site_information.get('administrative_boundaries').get('project_area'),
+                'incubator_review': review_statuses[project.session_id],
             })
         
         results = {
@@ -303,6 +306,7 @@ def projects_details():
             'intervention_type': known_map_explorer.intervention,
             'estimated_unplanned_deforestation': known_map_explorer.estimated_unplanned_deforestation,
             'restoration_target': known_map_explorer.rest_target,
+            'incubator_review': incubator_review_statuses([session_id])[session_id],
         }
 
         return make_response(jsonify(success_handler({ 'result': results }, status_code=200)), 200)
