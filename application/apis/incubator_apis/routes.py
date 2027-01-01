@@ -67,65 +67,83 @@ def post_incubator_review():
         
         g_var.__session_id__ = known_document.project_id
         
-        organization_type = Organization.query.filter_by(id=current_user.organization_type_id).first()
-        user = current_user.to_json()
-
-        if current_user.extended_data:
-            user.update(current_user.extended_data)
-
-        # prepare incubators email
-        INCUBATOR_EMAIL_LIST = Settings.find_by_name(name='INCUBATOR_EMAIL_LIST')
+        # the v3 incubator worker (jobs/incubator_worker.py on main) builds the v3 feasibility docx,
+        # uploads it to Drive and sends both emails; this route only queues the request
+        INCUBATOR_PUBSUB_TOPIC = Settings.find_by_name(name='INCUBATOR_PUBSUB_TOPIC')
         try:
-            INCUBATOR_EMAIL_LIST = INCUBATOR_EMAIL_LIST.value
+            INCUBATOR_PUBSUB_TOPIC = INCUBATOR_PUBSUB_TOPIC.value
         except Exception as e:
             current_app.logger.info('incubator review: {}'.format(str(e)))
-            raise Exception('incubator review: incubator email list invalid or not found')
-        # end prepare incubators email
-        
-        # download document from gcs
-        filename = known_document.document_name
-        if known_document.document_type == 'CCB':
-            filepath = 'generated-file/docx-ccb/{}'.format(filename)
-        else:
-            filepath = 'generated-file/docx/{}'.format(filename)
-        gcs.download(filepath)
-        # end download document from gcs
-        
-        # upload document to drive
-        INCUBATOR_DRIVE_ID = Settings.find_by_name(name='INCUBATOR_DRIVE_ID')
-        try:
-            INCUBATOR_DRIVE_ID = INCUBATOR_DRIVE_ID.value
-        except Exception as e:
-            current_app.logger.info('incubator review: {}'.format(str(e)))
-            raise Exception('incubator review: incubator drive id invalid or not found')
-        folder = drive.create_anyone_folder('[{}] {} Document\'s'.format(str(get_date().timestamp()).split('.')[0], user.get('organization_name')), INCUBATOR_DRIVE_ID)
-        file_id = drive.create_document(
-            path=filepath,
-            name=known_document.client_name,
-            parents_id=folder.get('id')
-        )
-        # end upload document to drive
-        
-        # prepare mail
-        mail_ = BaseMail(
-            to=INCUBATOR_EMAIL_LIST,
-            subject=EMailIncubatorsReviewToIncubator.SUBJECT,
-            template=EMailIncubatorsReviewToIncubator.TEMPLATE,
-            data={
-                'user': current_user.to_json(),
-                'document_link': folder.get('webViewLink'),
-                'organization_type': organization_type.to_json(),
-            }
-        )
-        mail_.send_brevo_mail() # send to incubator
+            raise Exception('incubator review: incubator pubsub topic invalid or not found')
 
-        mail_.to = current_user.email
-        mail_.subject = EMailIncubatorsReviewToUser.SUBJECT
-        mail_.template = EMailIncubatorsReviewToUser.TEMPLATE
-        mail_.send_brevo_mail() # send to user
-        # end prepare mail
+        message = {
+            'session_id': known_document.project_id,
+            'document_id': document_id,
+            'requested_at': get_date().isoformat(),
+        }
+        message_id = pubsub.publish(INCUBATOR_PUBSUB_TOPIC, message, event='incubator_review', session_id=known_document.project_id)
 
-        results = { }
+        # off: v2 flow (Drive upload of the v2 docx + emails), replaced by the v3 worker above
+        # off: organization_type = Organization.query.filter_by(id=current_user.organization_type_id).first()
+        # off: user = current_user.to_json()
+        # off:
+        # off: if current_user.extended_data:
+        # off:     user.update(current_user.extended_data)
+        # off:
+        # off: # prepare incubators email
+        # off: INCUBATOR_EMAIL_LIST = Settings.find_by_name(name='INCUBATOR_EMAIL_LIST')
+        # off: try:
+        # off:     INCUBATOR_EMAIL_LIST = INCUBATOR_EMAIL_LIST.value
+        # off: except Exception as e:
+        # off:     current_app.logger.info('incubator review: {}'.format(str(e)))
+        # off:     raise Exception('incubator review: incubator email list invalid or not found')
+        # off: # end prepare incubators email
+        # off: 
+        # off: # download document from gcs
+        # off: filename = known_document.document_name
+        # off: if known_document.document_type == 'CCB':
+        # off:     filepath = 'generated-file/docx-ccb/{}'.format(filename)
+        # off: else:
+        # off:     filepath = 'generated-file/docx/{}'.format(filename)
+        # off: gcs.download(filepath)
+        # off: # end download document from gcs
+        # off: 
+        # off: # upload document to drive
+        # off: INCUBATOR_DRIVE_ID = Settings.find_by_name(name='INCUBATOR_DRIVE_ID')
+        # off: try:
+        # off:     INCUBATOR_DRIVE_ID = INCUBATOR_DRIVE_ID.value
+        # off: except Exception as e:
+        # off:     current_app.logger.info('incubator review: {}'.format(str(e)))
+        # off:     raise Exception('incubator review: incubator drive id invalid or not found')
+        # off: folder = drive.create_anyone_folder('[{}] {} Document\'s'.format(str(get_date().timestamp()).split('.')[0], user.get('organization_name')), INCUBATOR_DRIVE_ID)
+        # off: file_id = drive.create_document(
+        # off:     path=filepath,
+        # off:     name=known_document.client_name,
+        # off:     parents_id=folder.get('id')
+        # off: )
+        # off: # end upload document to drive
+        # off: 
+        # off: # prepare mail
+        # off: mail_ = BaseMail(
+        # off:     to=INCUBATOR_EMAIL_LIST,
+        # off:     subject=EMailIncubatorsReviewToIncubator.SUBJECT,
+        # off:     template=EMailIncubatorsReviewToIncubator.TEMPLATE,
+        # off:     data={
+        # off:         'user': current_user.to_json(),
+        # off:         'document_link': folder.get('webViewLink'),
+        # off:         'organization_type': organization_type.to_json(),
+        # off:     }
+        # off: )
+        # off: mail_.send_brevo_mail() # send to incubator
+        # off:
+        # off: mail_.to = current_user.email
+        # off: mail_.subject = EMailIncubatorsReviewToUser.SUBJECT
+        # off: mail_.template = EMailIncubatorsReviewToUser.TEMPLATE
+        # off: mail_.send_brevo_mail() # send to user
+        # off: # end prepare mail
+        # off:
+
+        results = { 'message_id': message_id }
 
         return make_response(jsonify(success_handler({ 'result': results })), 200)
     except AppMessageException as e:

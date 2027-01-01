@@ -1942,6 +1942,14 @@ paths:
                 properties:
                   result:
                     type: object
+                    required:
+                      - message_id
+                    properties:
+                      message_id:
+                        type: string
+                        description: id of the queued review request
+                        examples:
+                          - "1234567890123456"
           description: Success
         "400":
           $ref: "#/components/responses/Bad Request"
@@ -1950,7 +1958,7 @@ paths:
         "500":
           $ref: "#/components/responses/Internal Server Error"
       parameters: []
-      description: submit a project document for incubator review; uploads to Drive and notifies reviewers via email
+      description: submit a project document for incubator review; validates ownership and queues the request. A v3 feasibility document is then generated in the background, shared with the incubators and both parties are emailed within a few minutes.
       operationId: submitForReview
       requestBody:
         content:
