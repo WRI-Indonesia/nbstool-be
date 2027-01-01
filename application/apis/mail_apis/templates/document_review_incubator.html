@@ -14,7 +14,11 @@
             <li><strong>Proposed NbS Activities:</strong> {{ data.project.activities }}</li>
             <li><strong>Estimated Net Emissions Reduction and Removals (Net ERRs):</strong> {{ data.project.net_errs }}</li>
             <li><strong>Project Link:</strong> <a href="{{ data.document_link }}">{{ data.document_link }}</a></li>
+            {% if data.project.carbon_rights %}
+            <li><strong>Carbon Rights Secured to the Land for More Than 25 Years:</strong> {{ data.project.carbon_rights }}</li>
+            {% else %}
             <li><strong>Crediting Period Over 25 Years:</strong> {{ data.project.crediting }}</li>
+            {% endif %}
         </ol>
         <p>We kindly ask you to review the document and provide your input and advice. Your feedback is crucial in helping them refine and improve their project.</p>
         <p>Thank you for your cooperation and support.</p>

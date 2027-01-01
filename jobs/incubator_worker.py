@@ -52,6 +52,8 @@ from application.apis.geo_apis.feature.persist import ANALYSIS_COLUMNS, _merge
 from application.apis.incubator_apis.routes import _review_facts, drive
 
 SUBSCRIPTION = os.environ.get('INCUBATOR_SUBSCRIPTION')
+# email item 10, from the submitter's answer (legacy /incubators/review carbon_rights)
+CARBON_RIGHTS = {'secured': 'Secured', 'not_secured': 'Not secured', 'in_process': 'In the process of securing'}
 ANALYZER_COLUMNS = ('site_information_json', 'nature_json', 'climate_json', 'people_json',
                     'threat_json', 'intervention_eligibility_json', 'benefit_json')
 
@@ -164,7 +166,8 @@ def review(session_id, request_data):
         user = db.session.get(User, project_row.user_id)
 
         analyzer = analyse_in_memory(session_id)
-        project = {'name': project_row.project_name or '-', **_review_facts(analyzer, session_id)}
+        project = {'name': project_row.project_name or '-', **_review_facts(analyzer, session_id),
+                   'carbon_rights': CARBON_RIGHTS.get(request_data.get('carbon_rights'), '-')}
         tags = generate_extra_tags(session_id)
         if user.organization_name:  # generate_extra_tags reads current_user, absent here
             tags['Name of Organisation or Entity'] = user.organization_name
@@ -199,10 +202,16 @@ def handle(message):
     if not session_id:
         print_log('dropped message {}: no session_id'.format(message.message_id))
         return
-    print_log('review started: {} (message {})'.format(session_id, message.message_id))
     with app.test_request_context():
+        # one review per project (the legacy route checks too, but two quick clicks can both pass it)
+        if db.session.execute(db.text(
+                "select 1 from tbl_logger_logs where session_id = :session_id and log_type_code = 'LOG_SUCCESS'"
+                " and activity_type_code = 'post_incubator_review_task' limit 1"), {'session_id': session_id}).first():
+            print_log('review skipped, already sent: {} (message {})'.format(session_id, message.message_id))
+            return
+        print_log('review started: {} (message {})'.format(session_id, message.message_id))
         review(session_id, {'session_id': session_id, 'document_id': data.get('document_id'),
-                            'requested_at': data.get('requested_at'), 'message_id': message.message_id})
+                            'carbon_rights': data.get('carbon_rights'), 'requested_at': data.get('requested_at'), 'message_id': message.message_id})
 
 
 if __name__ == '__main__':
