@@ -1958,7 +1958,7 @@ paths:
         "500":
           $ref: "#/components/responses/Internal Server Error"
       parameters: []
-      description: submit a project document for incubator review; validates ownership and queues the request. A v3 feasibility document is then generated in the background, shared with the incubators and both parties are emailed within a few minutes. One review per project - 400 when the project was already submitted or a request is still being processed; a failed review can be submitted again (see incubator_review on the project list and details).
+      description: submit a project for incubator review; validates ownership and queues the request (no generated document needed). A v3 feasibility document is then generated in the background, shared with the incubators and both parties are emailed within a few minutes. One review per project - 400 when the project was already submitted or a request is still being processed; a failed review can be submitted again (see incubator_review on the project list and details).
       operationId: submitForReview
       requestBody:
         content:
@@ -1966,13 +1966,14 @@ paths:
             schema:
               type: object
               required:
-                - document_id
+                - project_id
                 - carbon_rights
               properties:
-                document_id:
+                project_id:
                   type: string
+                  description: the project (session) id
                   examples:
-                    - d1234567-89ab-cdef-0123-456789abcdef
+                    - c6276049-3d5f-4396-933a-a0318b2b2e09
                 carbon_rights:
                   type: string
                   enum:

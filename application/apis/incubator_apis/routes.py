@@ -86,29 +86,25 @@ def post_incubator_review():
         
         data = request.get_json()
 
-        document_id = data.get('document_id')
+        project_id = data.get('project_id')
 
-        if not document_id:
-            raise AppMessageException('please provide document id')
+        if not project_id:
+            raise AppMessageException('please provide project id')
 
         carbon_rights = data.get('carbon_rights')
         if carbon_rights not in CARBON_RIGHTS:
             raise AppMessageException('please provide carbon_rights: {}'.format(', '.join(CARBON_RIGHTS)))
 
-        known_document = DocumentList.query.filter_by(document_id=document_id).first()
-        if not known_document:
-            raise AppMessageException('invalid document id: document not found')
-        
-        user_sessions = UserSessions.query.filter_by(session_id=known_document.project_id).first()
+        user_sessions = UserSessions.find_by_session_id(project_id)
         if not user_sessions:
-            raise AppMessageException('sorry, you dont have permission to submit this document for incubators (1)')
+            raise AppMessageException('invalid project id: project not found')
         if user_sessions.user_id != current_user.id:
-            raise AppMessageException('sorry, you dont have permission to submit this document for incubators (2)')
-        
-        g_var.__session_id__ = known_document.project_id
+            raise AppMessageException('sorry, you dont have permission to submit this project for incubators')
+
+        g_var.__session_id__ = project_id
 
         # one review per project; a failed one may be submitted again
-        status = incubator_review_statuses([known_document.project_id])[known_document.project_id]['status']
+        status = incubator_review_statuses([project_id])[project_id]['status']
         if status == 'submitted':
             raise AppMessageException('this project has already been submitted for incubator review')
         if status == 'processing':
@@ -124,12 +120,11 @@ def post_incubator_review():
             raise Exception('incubator review: incubator pubsub topic invalid or not found')
 
         message = {
-            'session_id': known_document.project_id,
-            'document_id': document_id,
+            'session_id': project_id,
             'carbon_rights': carbon_rights,
             'requested_at': get_date().isoformat(),
         }
-        message_id = pubsub.publish(INCUBATOR_PUBSUB_TOPIC, message, event='incubator_review', session_id=known_document.project_id)
+        message_id = pubsub.publish(INCUBATOR_PUBSUB_TOPIC, message, event='incubator_review', session_id=project_id)
 
         # off: v2 flow (Drive upload of the v2 docx + emails), replaced by the v3 worker above
         # off: organization_type = Organization.query.filter_by(id=current_user.organization_type_id).first()
